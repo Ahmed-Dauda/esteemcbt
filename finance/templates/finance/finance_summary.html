@@ -139,6 +139,52 @@ body {
 .section-note { font-size: 12.5px; color: var(--faint); }
 .section-body { padding: 16px 18px; }
 
+/* ---------- Table search ---------- */
+.table-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.search-box { position: relative; display: flex; align-items: center; }
+.search-box > i {
+    position: absolute;
+    left: 11px;
+    font-size: 12.5px;
+    color: var(--faint);
+    pointer-events: none;
+}
+.search-box input {
+    width: 260px;
+    max-width: 100%;
+    padding: 8px 32px 8px 32px;
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    transition: border-color .15s ease, box-shadow .15s ease;
+}
+.search-box input::placeholder { color: var(--faint); }
+.search-box input::-webkit-search-cancel-button { display: none; }
+.search-box input:focus {
+    outline: none;
+    border-color: var(--blue);
+    box-shadow: 0 0 0 3px rgba(34,85,212,.12);
+}
+.search-clear {
+    position: absolute;
+    right: 6px;
+    display: grid;
+    place-items: center;
+    width: 22px; height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--faint);
+    font-size: 11px;
+    cursor: pointer;
+}
+.search-clear:hover { background: var(--line-soft); color: var(--ink); }
+tr[hidden] { display: none !important; }
+
 /* ---------- Filters ---------- */
 .filters {
     display: grid;
@@ -393,6 +439,11 @@ table.light th.num, table.light td.num { text-align: right; font-variant-numeric
     .filters { grid-template-columns: 1fr 1fr; }
     .filters .filter-actions { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
     .page-sub { margin-left: 0; }
+}
+@media (max-width: 640px) {
+    .table-tools { width: 100%; }
+    .search-box { flex: 1; }
+    .search-box input { width: 100%; }
 }
 @media (max-width: 520px) {
     .filters { grid-template-columns: 1fr; }
@@ -685,7 +736,19 @@ table.light th.num, table.light td.num { text-align: right; font-variant-numeric
     <div class="card section">
         <div class="section-head">
             <h3><i class="fas fa-table-list"></i> Student totals</h3>
-            {% if rows %}<span class="section-note">{{ rows|length }} student{{ rows|length|pluralize }} shown</span>{% endif %}
+            {% if rows %}
+            <div class="table-tools">
+                <div class="search-box">
+                    <i class="fas fa-magnifying-glass"></i>
+                    <input type="search" id="studentSearch" placeholder="Search name, class or status…"
+                           autocomplete="off" spellcheck="false" aria-label="Search students">
+                    <button type="button" class="search-clear" id="searchClear" hidden aria-label="Clear search">
+                        <i class="fas fa-xmark"></i>
+                    </button>
+                </div>
+                <span class="section-note" id="rowCount">{{ rows|length }} student{{ rows|length|pluralize }} shown</span>
+            </div>
+            {% endif %}
         </div>
 
         {% if rows %}
@@ -709,10 +772,10 @@ table.light th.num, table.light td.num { text-align: right; font-variant-numeric
                     <tr>
                         <td><strong>{{ row.names|title }}</strong></td>
                         <td>{{ row.student_class }}</td>
-                        <td class="num {% if row.opening < 0 %}negative{% endif %}">{{ row.opening }}</td>
-                        <td class="num">{{ row.deposits }}</td>
-                        <td class="num">{{ row.expenses }}</td>
-                        <td class="num {% if row.closing < 0 %}negative{% endif %}">{{ row.closing }}</td>
+                        <td class="num {% if row.opening < 0 %}negative{% endif %}">{{ row.opening|floatformat:"-2" }}</td>
+                        <td class="num">{{ row.deposits|floatformat:"-2" }}</td>
+                        <td class="num">{{ row.expenses|floatformat:"-2" }}</td>
+                        <td class="num {% if row.closing < 0 %}negative{% endif %}">{{ row.closing|floatformat:"-2" }}</td>
                         <td class="num">{{ row.weeks }}</td>
                         <td class="act">
                             {% if row.status == 'exhausted' %}
@@ -737,6 +800,15 @@ table.light th.num, table.light td.num { text-align: right; font-variant-numeric
                         </td>
                     </tr>
                     {% endfor %}
+                    <tr id="noMatches" hidden>
+                        <td colspan="9">
+                            <div class="empty" style="padding:32px 16px;">
+                                <i class="fas fa-magnifying-glass"></i>
+                                <strong>No students match your search</strong>
+                                <span>Try a different name, class or status.</span>
+                            </div>
+                        </td>
+                    </tr>
                 </tbody>
             </table>
         </div>
@@ -756,5 +828,63 @@ table.light th.num, table.light td.num { text-align: right; font-variant-numeric
     </div>
 
 </div>
+
+<script>
+(function () {
+    var input = document.getElementById('studentSearch');
+    if (!input) return;
+
+    var clearBtn = document.getElementById('searchClear');
+    var countEl  = document.getElementById('rowCount');
+    var table    = input.closest('.card').querySelector('table.data');
+    var noMatch  = document.getElementById('noMatches');
+    var rows     = Array.prototype.slice.call(table.querySelectorAll('tbody tr'))
+                        .filter(function (r) { return r.id !== 'noMatches'; });
+    var total    = rows.length;
+
+    function apply() {
+        var q = input.value.trim().toLowerCase();
+        var visible = 0;
+
+        rows.forEach(function (row) {
+            var text = '';
+            // ignore the last cell (statement buttons) so "view"/"next" don't match
+            for (var i = 0; i < row.cells.length - 1; i++) {
+                text += ' ' + row.cells[i].textContent;
+            }
+            var match = !q || text.toLowerCase().indexOf(q) !== -1;
+            row.hidden = !match;
+            if (match) visible++;
+        });
+
+        if (noMatch) noMatch.hidden = visible !== 0 || total === 0;
+        if (clearBtn) clearBtn.hidden = !q;
+
+        if (countEl) {
+            if (q) {
+                countEl.textContent = visible + ' of ' + total +
+                    ' student' + (total === 1 ? '' : 's') + ' match';
+            } else {
+                countEl.textContent = total +
+                    ' student' + (total === 1 ? '' : 's') + ' shown';
+            }
+        }
+    }
+
+    input.addEventListener('input', apply);
+    input.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') { input.value = ''; apply(); }
+    });
+    if (clearBtn) {
+        clearBtn.addEventListener('click', function () {
+            input.value = '';
+            input.focus();
+            apply();
+        });
+    }
+
+    apply();
+})();
+</script>
 
 {% endblock %}

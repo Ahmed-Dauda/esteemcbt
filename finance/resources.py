@@ -126,7 +126,7 @@ class ScopedAutoCreateUserWidget(ForeignKeyWidget):
 class FlexibleDateWidget(DateWidget):
     """Day-first dates: 11/9/2026, 11-09-2026, 2026-09-11, 11 Sep 2026, or real Excel dates."""
     FORMATS = ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y', '%d.%m.%Y',
-               '%d %b %Y', '%d %B %Y', '%Y/%m/%d')
+               '%d %b %Y', '%d %B %Y', '%d-%b-%Y', '%Y/%m/%d')
 
     def clean(self, value, row=None, **kwargs):
         if value in (None, ''):
