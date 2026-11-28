@@ -122,9 +122,10 @@ class CourseGrade(models.Model):
         return self.name if self.name else 'Unnamed Class'
 
 
+
+
 from django.db.models.signals import post_save
 from django.dispatch import receiver
-
 
 @receiver(post_save, sender=CourseGrade)
 def sync_students_class_label(sender, instance, **kwargs):
