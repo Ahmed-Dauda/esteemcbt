@@ -142,14 +142,22 @@ class FlexibleDateWidget(DateWidget):
     """Day-first dates. Accepts Excel dates, Excel serial numbers, 2026-11-09,
     9/11/2026, 9-Nov-2026, 9 November 2026, with trailing text ignored."""
     FORMATS = (
-        '%Y/%d/%m',   # <--- ADD THIS (2026/7/9 -> Sept 7)
-        '%Y-%d-%m',   # <--- ADD THIS (2026-7-9 -> Sept 7)
-        '%Y-%m-%d',   # Standard ISO
-        '%Y/%m/%d',   # Fallback (2026/11/25 -> Nov 25)
-        '%d/%m/%Y', '%d-%m-%Y', '%d.%m.%Y',
-        '%d/%m/%y', '%d-%m-%y',
-        '%d %b %Y', '%d %B %Y', '%d-%b-%Y', '%d-%B-%Y', '%d/%b/%Y'
-    )
+        '%Y-%m-%d',      # 2026-11-09
+        '%Y/%d/%m',      # 2026/9/11 (Year/Day/Month)
+        '%Y/%m/%d',      # 2026/11/9 (Year/Month/Day)
+        '%m/%d/%Y',      # 11/9/2026 (US Month/Day/Year) <--- ADDED
+        '%m-%d-%Y',      # 11-9-2026 (US Month-Day-Year) <--- ADDED
+        '%d/%m/%Y',      # 9/11/2026 (UK Day/Month/Year)
+        '%d-%m-%Y', 
+        '%d.%m.%Y',
+        '%d/%m/%y', 
+        '%d-%m-%y',
+        '%d %b %Y', 
+        '%d %B %Y', 
+        '%d-%b-%Y', 
+        '%d-%B-%Y', 
+        '%d/%b/%Y')
+    
     def clean(self, value, row=None, **kwargs):
         if value in (None, ''):
             return None
