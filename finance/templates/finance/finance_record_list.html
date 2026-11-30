@@ -500,10 +500,11 @@
 
     <!-- Toolbar -->
     <div class="fin-toolbar">
-        <a href="{% url 'finance:finance_record_export' %}?school={{ school_filter|default_if_none:'' }}&session={{ session_filter|default_if_none:'' }}&term={{ term_filter|default_if_none:'' }}&class={{ class_filter|default_if_none:''|urlencode }}&username={{ username_filter|default_if_none:''|urlencode }}&date={{ date_filter|default_if_none:'' }}"
-           class="btn btn-ghost">
-            <i class="fas fa-file-arrow-down"></i> Export
-        </a>
+    <a href="{% url 'finance:finance_record_export' %}" 
+   class="btn btn-ghost" 
+   id="export-btn">
+    <i class="fas fa-file-arrow-down"></i> Export
+</a>
         <a href="{% url 'finance:finance_record_import' %}" class="btn btn-ghost">
             <i class="fas fa-file-arrow-up"></i> Import
         </a>
@@ -743,4 +744,62 @@ function confirmBulkDelete(event) {
 }
 </script>
 
+
+<script>
+$(document).ready(function () {
+    // --- SMART EXPORT BUTTON SYNC ---
+    function syncExportButton() {
+        var $exportBtn = $('#export-btn');
+        if (!$exportBtn.length) return;
+
+        // Start with the base export URL
+        var url = new URL("{% url 'finance:finance_record_export' %}", window.location.origin);
+
+        // Grab current values from the form
+        var school   = $('#school').val() || '';
+        var session  = $('#session').val() || '';
+        var term     = $('#term').val() || '';
+        var cls      = $('#class').val() || '';
+        var username = $('#username').val() || '';
+        var date     = $('#date').val() || '';
+
+        // Grab the DataTables global search value
+        var search = '';
+        if ($.fn.DataTable.isDataTable('#finance-records')) {
+            search = $('#finance-records').DataTable().search();
+        }
+
+        // Append parameters
+        url.searchParams.set('school', school);
+        url.searchParams.set('session', session);
+        url.searchParams.set('term', term);
+        url.searchParams.set('class', cls);
+        url.searchParams.set('username', username);
+        url.searchParams.set('date', date);
+
+        if (search) {
+            url.searchParams.set('search', search);
+        }
+
+        // Update the href
+        $exportBtn.attr('href', url.toString());
+    }
+
+    // 1. Sync immediately when the page finishes loading
+    // (This catches the default 'last class' selected by Django)
+    setTimeout(syncExportButton, 100); 
+
+    // 2. Sync whenever the user changes any dropdown or input
+    $('#school, #session, #term, #class, #username, #date').on('change input', function() {
+        syncExportButton();
+    });
+
+    // 3. Sync whenever the user types in the DataTables search box
+    if ($.fn.DataTable.isDataTable('#finance-records')) {
+        $('#finance-records').DataTable().on('search.dt', function() {
+            syncExportButton();
+        });
+    }
+});
+</script>
 {% endblock %}

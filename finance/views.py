@@ -99,23 +99,43 @@ class AccountantRequiredMixin(LoginRequiredMixin, UserPassesTestMixin):
         return super().handle_no_permission()
 
 
-
 @login_required(login_url='teacher:teacher_login')
 def finance_record_export_view(request):
     # ---- Filters (mirror finance_record_view) ----
-    session_filter = request.GET.get('session') or None
-    term_filter    = request.GET.get('term')    or None
-    class_filter   = request.GET.get('class')   or None
-    school_filter  = request.GET.get('school')  or None
+    session_filter  = request.GET.get('session') or None
+    term_filter     = request.GET.get('term')    or None
+    class_filter    = request.GET.get('class')
+    school_filter   = request.GET.get('school')  or None
+    
+    username_filter = request.GET.get('username') or None
+    date_filter     = request.GET.get('date')     or None
+    search_query    = request.GET.get('search')   or None
 
     # ---- Base queryset, scoped to the user's school if they have one ----
-    qs = FinanceRecord.objects.all()
+    qs = FinanceRecord.objects.all().select_related('student', 'school', 'session', 'term')
 
     user_school = getattr(request.user, 'school', None)
     if user_school is not None:
         qs = qs.filter(school=user_school)
     elif school_filter:
         qs = qs.filter(school_id=school_filter)
+
+    # ---- FALLBACK: If no class is in the URL, default to the latest class ----
+    if class_filter is None:
+        classes = list(
+            FinanceRecord.objects
+            .filter(school=user_school)
+            .exclude(student_class__isnull=True)
+            .exclude(student_class='')
+            .exclude(student_class='NA')
+            .values_list('student_class', flat=True)
+            .distinct()
+            .order_by('student_class')
+        )
+        if classes:
+            class_filter = classes[-1] # Picks the latest class (e.g. SS3)
+    else:
+        class_filter = class_filter or None
 
     # ---- Apply the visible filters ----
     if session_filter:
@@ -124,6 +144,91 @@ def finance_record_export_view(request):
         qs = qs.filter(term_id=term_filter)
     if class_filter:
         qs = qs.filter(student_class=class_filter)
+        
+    if username_filter:
+        qs = qs.filter(
+            Q(student__username__icontains=username_filter) |
+            Q(names__icontains=username_filter)
+        )
+
+    # ---- Apply Date Filter ----
+    if date_filter:
+        parsed_date = None
+        clean_date = date_filter.strip()
+        for fmt in ('%Y-%m-%d', '%d %b %Y', '%d %B %Y', '%d/%m/%Y', '%Y/%m/%d'):
+            try:
+                parsed_date = datetime.strptime(clean_date, fmt).date()
+                break
+            except ValueError:
+                continue
+        if parsed_date:
+            qs = qs.filter(week_start=parsed_date)
+        elif clean_date.isdigit() and len(clean_date) == 4:
+            qs = qs.filter(week_start__year=clean_date)
+        else:
+            for fmt in ('%b %Y', '%B %Y'):
+                try:
+                    parsed_dt = datetime.strptime(clean_date, fmt).date()
+                    qs = qs.filter(week_start__year=parsed_dt.year, week_start__month=parsed_dt.month)
+                    break
+                except ValueError:
+                    continue
+
+    # ---- Apply DataTables Global Search Filter ----
+    if search_query:
+        search = search_query.strip()
+        search_lower = search.lower()
+
+        text_q = (
+            Q(names__icontains=search) |
+            Q(student__username__icontains=search) |
+            Q(student_class__icontains=search) |
+            Q(school__school_name__icontains=search) |
+            Q(session__name__icontains=search) |
+            Q(term__name__icontains=search)
+        )
+
+        date_match = re.search(r'(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})', search)
+        if date_match:
+            for fmt in ('%d %b %Y', '%d %B %Y'):
+                try:
+                    parsed_dt = datetime.strptime(date_match.group(0), fmt).date()
+                    text_q |= Q(week_start=parsed_dt)
+                    break
+                except ValueError:
+                    continue
+        elif re.fullmatch(r'\d{4}', search):
+            text_q |= Q(week_start__year=search)
+        else:
+            month_year_match = re.search(r'([A-Za-z]{3,9})\s+(\d{4})', search)
+            if month_year_match:
+                for fmt in ('%b %Y', '%B %Y'):
+                    try:
+                        parsed_dt = datetime.strptime(month_year_match.group(0), fmt).date()
+                        text_q |= Q(week_start__year=parsed_dt.year, week_start__month=parsed_dt.month)
+                        break
+                    except ValueError:
+                        continue
+
+        STATUS_KEYWORDS = [
+            ('exhausted', 'exhausted'), ('owing', 'exhausted'),
+            ('available', 'remaining'), ('remaining', 'remaining'),
+            ('paid', 'remaining'), ('exh', 'exhausted'),
+            ('ava', 'remaining'), ('rem', 'remaining'),
+            ('owi', 'exhausted'), ('pai', 'remaining'),
+        ]
+
+        status_q = None
+        if len(search_lower) >= 2:
+            for keyword, stored_value in STATUS_KEYWORDS:
+                if keyword.startswith(search_lower):
+                    status_q = Q(status=stored_value)
+                    break
+
+        if status_q is not None:
+            qs = qs.filter(text_q | status_q)
+        else:
+            qs = qs.filter(text_q)
 
     # ---- Export only the filtered rows ----
     resource = FinanceRecordResource()
@@ -143,6 +248,8 @@ def finance_record_export_view(request):
     response = HttpResponse(data, content_type=content_type)
     response['Content-Disposition'] = f'attachment; filename="{filename}"'
     return response
+
+
 
 
 from django.views.decorators.http import require_POST
