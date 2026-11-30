@@ -15,8 +15,7 @@
 
 <style>
 /* ============================================================
-   Finance Records — scoped to .fin-page so it can't leak into
-   the rest of the site's styles.
+   Finance Records — scoped to .fin-page
    ============================================================ */
 .fin-page {
     --blue:        #2255D4;
@@ -129,7 +128,7 @@
 }
 .fin-filters form {
     display: grid;
-    grid-template-columns: repeat(4, minmax(140px, 1fr)) auto;
+    grid-template-columns: repeat(3, minmax(140px, 1fr)) auto;
     gap: 14px;
     align-items: end;
 }
@@ -139,7 +138,8 @@
     font-weight: 600;
     color: var(--muted);
 }
-.fin-field select {
+.fin-field select,
+.fin-field input {
     appearance: none;
     width: 100%;
     padding: 9px 32px 9px 12px;
@@ -147,15 +147,23 @@
     font-size: 13px;
     color: var(--ink);
     background-color: #fff;
-    background-image: url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236B7280' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 10px center;
-    background-size: 15px;
     border: 1px solid var(--line);
     border-radius: 8px;
     cursor: pointer;
 }
-.fin-field select:focus {
+.fin-field select {
+    background-image: url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236B7280' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 15px;
+}
+.fin-field input[type="text"],
+.fin-field input[type="date"] {
+    padding: 9px 12px;
+    cursor: text;
+}
+.fin-field select:focus,
+.fin-field input:focus {
     outline: none;
     border-color: var(--blue);
     box-shadow: 0 0 0 3px rgba(34,85,212,.12);
@@ -176,7 +184,6 @@
     align-items: center;
 }
 
-/* Selection count chip */
 #selection-count {
     display: inline-flex;
     align-items: center;
@@ -229,12 +236,10 @@
 .fin-page table#finance-records tbody tr:hover { background: var(--blue-soft); }
 .fin-page table#finance-records tbody tr:last-child td { border-bottom: none; }
 
-/* Highlight selected rows */
 .fin-page table#finance-records tbody tr.row-selected {
     background: #E6EEFF !important;
 }
 
-/* Checkbox column */
 .fin-page table#finance-records th.col-select,
 .fin-page table#finance-records td.col-select {
     width: 36px;
@@ -250,13 +255,11 @@
     accent-color: var(--blue);
 }
 
-/* Right-align the money columns, centre the action columns */
 .fin-page table#finance-records td.num,
 .fin-page table#finance-records th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .fin-page table#finance-records td.act,
 .fin-page table#finance-records th.act { text-align: center; }
 
-/* Sorting arrows on a dark header */
 .fin-page table#finance-records thead th.sorting::after,
 .fin-page table#finance-records thead th.sorting_asc::after,
 .fin-page table#finance-records thead th.sorting_desc::after,
@@ -267,7 +270,6 @@
     opacity: .6;
 }
 
-/* ---------- Row action buttons ---------- */
 .fin-page .act-btn {
     display: inline-grid;
     place-items: center;
@@ -284,7 +286,6 @@
 .fin-page .act-btn:hover { background: var(--blue-soft); color: var(--blue); border-color: #C9D8FA; }
 .fin-page .act-btn.danger:hover { background: var(--red-soft); color: var(--red); border-color: #F5C2C7; }
 
-/* ---------- Status pills ---------- */
 .fin-page .pill {
     display: inline-flex;
     align-items: center;
@@ -385,7 +386,6 @@
     .fin-page * { transition: none !important; }
 }
 
-/* ---------- Responsive ---------- */
 @media (max-width: 1100px) {
     .fin-filters form {
         grid-template-columns: repeat(2, minmax(140px, 1fr));
@@ -465,15 +465,26 @@
             </div>
 
             <div class="fin-field">
-                <label for="class"><i class="fas fa-users"></i> Class</label>
+                <label for="class"><i class="fas fa-users"></i> Class Dropdown</label>
                 <select name="class" id="class">
-                    <option value="">All classes</option>
+                    <option value="" {% if class_filter == '' %}selected{% endif %}>All classes</option>
                     {% for c in classes %}
-                        <option value="{{ c }}" {% if c == class_filter %}selected{% endif %}>
+                        <option value="{{ c }}" {% if c == class_filter %}selected{% elif class_filter is None and forloop.last %}selected{% endif %}>
                             {{ c }}
                         </option>
                     {% endfor %}
                 </select>
+            </div>
+
+            <!-- Username & Date -->
+            <div class="fin-field">
+                <label for="username"><i class="fas fa-user"></i> Username / Name</label>
+                <input type="text" name="username" id="username" value="{{ username_filter|default_if_none:'' }}" placeholder="Search user...">
+            </div>
+
+            <div class="fin-field">
+                <label for="date"><i class="fas fa-calendar-day"></i> Date</label>
+                <input type="text" name="date" id="date" value="{{ date_filter|default_if_none:'' }}" placeholder="e.g. 01 Jan 2027">
             </div>
 
             <div class="fin-actions">
@@ -489,7 +500,7 @@
 
     <!-- Toolbar -->
     <div class="fin-toolbar">
-        <a href="{% url 'finance:finance_record_export' %}?school={{ school_filter|default_if_none:'' }}&session={{ session_filter|default_if_none:'' }}&term={{ term_filter|default_if_none:'' }}&class={{ class_filter|default_if_none:''|urlencode }}"
+        <a href="{% url 'finance:finance_record_export' %}?school={{ school_filter|default_if_none:'' }}&session={{ session_filter|default_if_none:'' }}&term={{ term_filter|default_if_none:'' }}&class={{ class_filter|default_if_none:''|urlencode }}&username={{ username_filter|default_if_none:''|urlencode }}&date={{ date_filter|default_if_none:'' }}"
            class="btn btn-ghost">
             <i class="fas fa-file-arrow-down"></i> Export
         </a>
@@ -529,6 +540,8 @@
                             <input type="checkbox" id="select-all-page-header" title="Select all on this page">
                         </th>
                         <th>Name</th>
+                        <th>Username</th>
+                        <th>Class</th> <!-- NEW COLUMN -->
                         <th>Week</th>
                         <th class="num">Deposit</th>
                         <th class="num">Cum. balance</th>
@@ -552,7 +565,6 @@
 </div>
 
 <script>
-// ---------- Selection state (persists across DataTables pages) ----------
 var selectedIds = new Set();
 
 function updateSelectionUI() {
@@ -564,7 +576,6 @@ function updateSelectionUI() {
 
 function syncPageCheckboxes() {
     var $boxes = $('input.row-select');
-
     $boxes.each(function () {
         var id = String($(this).data('id'));
         var checked = selectedIds.has(id);
@@ -600,8 +611,14 @@ function togglePageSelection(checked) {
 }
 
 $(document).ready(function () {
-    // Preserve the current school/session/term/class filters on every AJAX call
     var currentFilters = window.location.search || '';
+
+    if (currentFilters.indexOf('class=') === -1) {
+        var defaultClass = $('#class').val();
+        if (defaultClass) {
+            currentFilters += (currentFilters ? '&' : '?') + 'class=' + encodeURIComponent(defaultClass);
+        }
+    }
 
     $('#finance-records').DataTable({
         processing: true,
@@ -609,7 +626,7 @@ $(document).ready(function () {
         deferRender: true,
         pageLength: 25,
         lengthMenu: [10, 25, 50, 100, 250],
-        order: [[2, 'asc']],   // sort by Week ascending — oldest first, chronological
+        order: [[4, 'asc']],   // SORT BY WEEK (Now index 4 due to new Class column)
         ajax: {
             url: "{% url 'finance:finance_record_view' %}" + currentFilters,
             type: 'GET'
@@ -625,6 +642,8 @@ $(document).ready(function () {
                 }
             },
             { data: 'names' },
+            { data: 'username' },
+            { data: 'student_class' }, // NEW COLUMN
             { data: 'week_start' },
             { data: 'initial_total_deposit' },
             { data: 'total_deposit' },
@@ -641,13 +660,15 @@ $(document).ready(function () {
             { data: 'delete',  orderable: false, searchable: false }
         ],
         columnDefs: [
-            { targets: [3, 4, 5, 6, 7, 8, 9, 10, 11], className: 'num' },
-            { targets: [12, 13, 14, 15], className: 'act' }
+            // Numeric columns are now 5 through 13 (indices 0-based)
+            { targets: [5, 6, 7, 8, 9, 10, 11, 12, 13], className: 'num' },
+            // Action columns are now 14 through 17
+            { targets: [14, 15, 16, 17], className: 'act' }
         ],
         language: {
             processing:  '<span class="dt-spinner"></span> Loading records…',
             search:      '<i class="fas fa-magnifying-glass"></i>',
-            searchPlaceholder: 'Search name, class, or status…',
+            searchPlaceholder: 'Search name, username, class, or status…',
             lengthMenu:  'Show _MENU_ rows',
             info:        'Showing _START_–_END_ of _TOTAL_ records',
             infoEmpty:   'No records',
@@ -662,13 +683,11 @@ $(document).ready(function () {
             }
         },
         drawCallback: function () {
-            // Re-apply checkbox state whenever a new page is drawn
             syncPageCheckboxes();
             updateSelectionUI();
         }
     });
 
-    // -------- Row checkbox change --------
     $('#finance-records tbody').on('change', 'input.row-select', function () {
         var id = String($(this).data('id'));
         if ($(this).is(':checked')) {
@@ -681,7 +700,6 @@ $(document).ready(function () {
         syncPageCheckboxes();
     });
 
-    // -------- "Select page" button --------
     $('#select-all-page').on('click', function () {
         var totalOnPage = $('input.row-select').length;
         var checkedOnPage = $('input.row-select').filter(':checked').length;
@@ -689,12 +707,10 @@ $(document).ready(function () {
         togglePageSelection(!allChecked);
     });
 
-    // -------- "Select all" header checkbox --------
     $('#select-all-page-header').on('change', function () {
         togglePageSelection($(this).is(':checked'));
     });
 
-    // -------- "Clear" button --------
     $('#clear-selection').on('click', function () {
         selectedIds.clear();
         $('input.row-select').prop('checked', false);
@@ -707,7 +723,6 @@ $(document).ready(function () {
     updateSelectionUI();
 });
 
-// -------- Confirm before delete --------
 function confirmBulkDelete(event) {
     if (selectedIds.size === 0) {
         alert('No rows selected.');
@@ -715,7 +730,6 @@ function confirmBulkDelete(event) {
         return false;
     }
 
-    // Ensure hidden field is populated right before submit
     $('#bulk-delete-ids').val(Array.from(selectedIds).join(','));
 
     var msg = "Delete " + selectedIds.size + " selected record(s)?\n\n" +
@@ -728,6 +742,5 @@ function confirmBulkDelete(event) {
     return true;
 }
 </script>
-
 
 {% endblock %}

@@ -480,23 +480,20 @@ def _load_dataset_from_upload(request, form):
      
   
 from teacher.models import Teacher
-
-
 def _finance_records_datatable(request, base_qs):
     """
     Serve a single DataTables AJAX page from the given queryset.
-    Implements the DataTables server-side protocol:
-      https://datatables.net/manual/server-side
     """
+    import re
+    from datetime import datetime
+
     draw   = int(request.GET.get('draw', 1))
     start  = int(request.GET.get('start', 0))
     length = int(request.GET.get('length', 25))
 
-    # Cap page size so a malicious client can't ask for everything
     if length > 500 or length < 1:
         length = 25
 
-    # Total before the search box filters anything
     records_total = base_qs.count()
 
     # ---- Global search (DataTables search box) ----
@@ -509,30 +506,46 @@ def _finance_records_datatable(request, base_qs):
         # ---- Text search across real columns ----
         text_q = (
             Q(names__icontains=search) |
+            Q(student__username__icontains=search) |
             Q(student_class__icontains=search) |
             Q(school__school_name__icontains=search) |
             Q(session__name__icontains=search) |
             Q(term__name__icontains=search)
         )
 
-        # ---- Status search — accepts prefixes as short as 2 chars ----
-        # keyword    → stored value
+        # ---- Date search in the Global Search Box ----
+        date_match = re.search(r'(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})', search)
+        if date_match:
+            for fmt in ('%d %b %Y', '%d %B %Y'):
+                try:
+                    parsed_dt = datetime.strptime(date_match.group(0), fmt).date()
+                    text_q |= Q(week_start=parsed_dt)
+                    break
+                except ValueError:
+                    continue
+        elif re.fullmatch(r'\d{4}', search):
+            text_q |= Q(week_start__year=search)
+        else:
+            month_year_match = re.search(r'([A-Za-z]{3,9})\s+(\d{4})', search)
+            if month_year_match:
+                for fmt in ('%b %Y', '%B %Y'):
+                    try:
+                        parsed_dt = datetime.strptime(month_year_match.group(0), fmt).date()
+                        text_q |= Q(week_start__year=parsed_dt.year, week_start__month=parsed_dt.month)
+                        break
+                    except ValueError:
+                        continue
+
+        # ---- Status search ----
         STATUS_KEYWORDS = [
-            ('exhausted', 'exhausted'),
-            ('owing',     'exhausted'),     # synonym
-            ('available', 'remaining'),
-            ('remaining', 'remaining'),
-            ('paid',      'remaining'),     # synonym
-            ('exh',       'exhausted'),     # short forms
-            ('ava',       'remaining'),
-            ('rem',       'remaining'),
-            ('owi',       'exhausted'),
-            ('pai',       'remaining'),
+            ('exhausted', 'exhausted'), ('owing', 'exhausted'),
+            ('available', 'remaining'), ('remaining', 'remaining'),
+            ('paid', 'remaining'), ('exh', 'exhausted'),
+            ('ava', 'remaining'), ('rem', 'remaining'),
+            ('owi', 'exhausted'), ('pai', 'remaining'),
         ]
 
         status_q = None
-
-        # Match any keyword whose START begins with what the user typed
         if len(search_lower) >= 2:
             for keyword, stored_value in STATUS_KEYWORDS:
                 if keyword.startswith(search_lower):
@@ -547,21 +560,21 @@ def _finance_records_datatable(request, base_qs):
     records_filtered = filtered.count()
 
     # ---- Ordering ----
-    # Indices match the <th> order in finance_record_list.html.
-    # NOTE: column 0 is the selection checkbox, so real data starts at index 1.
+    # 0=checkbox, 1=Name, 2=Username, 3=Class, 4=Week, etc.
     ORDERABLE = {
         '1':  'names',
-        '2':  'week_start',
-        '3':  'initial_total_deposit',
-        '4':  'total_deposit',
-        '5':  'school_shop',
-        '6':  'caps',
-        '7':  'haircut',
-        '8':  'others',
-        '9':  'total_expense',
-        '10': 'current_balance',
-        '11': 'balance_brought_forward',
-        # 0 (checkbox), 12 (status), 13 (receipt), 14 (edit), 15 (delete) are not sortable
+        '2':  'student__username', 
+        '3':  'student_class',
+        '4':  'week_start',
+        '5':  'initial_total_deposit',
+        '6':  'total_deposit',
+        '7':  'school_shop',
+        '8':  'caps',
+        '9':  'haircut',
+        '10': 'others',
+        '11': 'total_expense',
+        '12': 'current_balance',
+        '13': 'balance_brought_forward',
     }
     order_col = request.GET.get('order[0][column]')
     order_dir = (request.GET.get('order[0][dir]') or 'asc').lower()
@@ -580,51 +593,42 @@ def _finance_records_datatable(request, base_qs):
     # ---- Rows ----
     data = []
     for r in page:
-        # ---- Status pill ----
         if r.status == 'exhausted':
-            status_html = (
-                '<span style="color:#c0392b;font-weight:bold;">'
-                '<i class="fas fa-times-circle"></i></span>'
-            )
+            status_html = '<span style="color:#c0392b;font-weight:bold;"><i class="fas fa-times-circle"></i></span>'
         else:
-            status_html = (
-                '<span style="color:#27ae60;font-weight:bold;">'
-                '<i class="fas fa-check-circle"></i></span>'
-            )
+            status_html = '<span style="color:#27ae60;font-weight:bold;"><i class="fas fa-check-circle"></i></span>'
 
-        # ---- Edit / Delete ----
         edit_url   = reverse('finance:record_edit',   args=[r.pk])
         delete_url = reverse('finance:record_delete', args=[r.pk])
 
-        edit_html = (
-            f'<a href="{edit_url}" class="btn btn-primary" '
-            f'style="padding:4px 10px;font-size:12px;">'
-            f'<i class="fas fa-edit"></i></a>'
-        )
-        delete_html = (
-            f'<a href="{delete_url}" class="btn btn-danger" '
-            f'style="padding:4px 10px;font-size:12px;" '
-            f'onclick="return confirm(\'Delete this record?\');">'
-            f'<i class="fas fa-trash"></i></a>'
-        )
+        edit_html = f'<a href="{edit_url}" class="btn btn-primary" style="padding:4px 10px;font-size:12px;"><i class="fas fa-edit"></i></a>'
+        delete_html = f'<a href="{delete_url}" class="btn btn-danger" style="padding:4px 10px;font-size:12px;" onclick="return confirm(\'Delete this record?\');"><i class="fas fa-trash"></i></a>'
 
-        # ---- Receipt — only if this record has a deposit ----
         if r.initial_total_deposit and r.initial_total_deposit > 0:
             receipt_url = reverse('finance:record_receipt', args=[r.pk])
-            receipt_html = (
-                f'<a href="{receipt_url}" target="_blank" '
-                f'style="background:#17a2b8;color:white;padding:4px 10px;'
-                f'border-radius:4px;text-decoration:none;font-size:12px;" '
-                f'title="Print Receipt">'
-                f'<i class="fas fa-receipt"></i></a>'
-            )
+            receipt_html = f'<a href="{receipt_url}" target="_blank" style="background:#17a2b8;color:white;padding:4px 10px;border-radius:4px;text-decoration:none;font-size:12px;" title="Print Receipt"><i class="fas fa-receipt"></i></a>'
         else:
             receipt_html = '<span style="color:#ccc;">—</span>'
 
+        date_str = r.week_start.strftime('%d %b %Y') if r.week_start else '—'
+        if r.week_start:
+            date_html = (
+                f'<span>{date_str}</span> '
+                f'<i class="far fa-copy" style="cursor:pointer; margin-left:6px; color:#6B7280;" '
+                f'onclick="navigator.clipboard.writeText(\'{date_str}\'); '
+                f'this.classList.remove(\'far\', \'fa-copy\'); this.classList.add(\'fas\', \'fa-check\'); '
+                f'setTimeout(() => {{ this.classList.remove(\'fas\', \'fa-check\'); this.classList.add(\'far\', \'fa-copy\'); }}, 1500);" '
+                f'title="Copy date"></i>'
+            )
+        else:
+            date_html = '—'
+
         data.append({
-            'id':                      r.pk,   # ← used by the checkbox column
+            'id':                      r.pk,
             'names':                   escape(r.names.title()) if r.names else '',
-            'week_start':              r.week_start.strftime('%d %b %Y') if r.week_start else '—',
+            'username':                escape(r.student.username) if r.student and r.student.username else '—',
+            'student_class':           escape(r.student_class) if r.student_class else '—',
+            'week_start':              date_html,
             'initial_total_deposit':   str(r.initial_total_deposit or 0),
             'total_deposit':           str(r.total_deposit or 0),
             'school_shop':             str(r.school_shop or 0),
@@ -649,6 +653,12 @@ def _finance_records_datatable(request, base_qs):
 
 
 
+from django.db.models import Q
+# ... your other imports ...
+
+
+from datetime import datetime
+from django.db.models import Q
 
 @accountant_required
 def finance_record_view(request):
@@ -667,6 +677,8 @@ def finance_record_view(request):
             'session_filter':  None,
             'term_filter':     None,
             'class_filter':    None,
+            'username_filter': None,
+            'date_filter':     None,
             'default_session': None,
             'default_term':    None,
         })
@@ -702,10 +714,14 @@ def finance_record_view(request):
         default_term    = str(first_term.id)     if first_term     else None
 
     # ---- Filter params ----
-    session_param = request.GET.get('session')
-    term_param    = request.GET.get('term')
-    class_filter  = request.GET.get('class') or None
-    school_filter = request.GET.get('school')
+    session_param   = request.GET.get('session')
+    term_param      = request.GET.get('term')
+    class_filter    = request.GET.get('class') or None
+    school_filter   = request.GET.get('school')
+    
+    # New Filters
+    username_filter = request.GET.get('username') or None
+    date_filter     = request.GET.get('date') or None
 
     session_filter = default_session if session_param is None else (session_param or None)
     term_filter    = default_term    if term_param    is None else (term_param    or None)
@@ -741,6 +757,41 @@ def finance_record_view(request):
     if class_filter:
         records = records.filter(student_class=class_filter)
 
+    # --- APPLY NEW FILTERS ---
+    if username_filter:
+        records = records.filter(
+            Q(student__username__icontains=username_filter) |
+            Q(names__icontains=username_filter)
+        )
+        
+    if date_filter:
+        parsed_date = None
+        clean_date = date_filter.strip()
+        
+        # 1. Try exact date formats
+        for fmt in ('%Y-%m-%d', '%d %b %Y', '%d %B %Y', '%d/%m/%Y', '%Y/%m/%d'):
+            try:
+                parsed_date = datetime.strptime(clean_date, fmt).date()
+                break
+            except ValueError:
+                continue
+        
+        if parsed_date:
+            records = records.filter(week_start=parsed_date)
+        else:
+            # 2. Try year only (e.g., "2027")
+            if clean_date.isdigit() and len(clean_date) == 4:
+                records = records.filter(week_start__year=clean_date)
+            # 3. Try Month Year (e.g., "Jan 2027")
+            else:
+                for fmt in ('%b %Y', '%B %Y'):
+                    try:
+                        parsed_dt = datetime.strptime(clean_date, fmt).date()
+                        records = records.filter(week_start__year=parsed_dt.year, week_start__month=parsed_dt.month)
+                        break
+                    except ValueError:
+                        continue
+
     # ---- Branch: DataTables AJAX vs. page render ----
     if request.GET.get('draw'):
         return _finance_records_datatable(request, records)
@@ -761,12 +812,13 @@ def finance_record_view(request):
         'session_filter':  session_filter,
         'term_filter':     term_filter,
         'class_filter':    class_filter,
+        'username_filter': username_filter,
+        'date_filter':     date_filter,
         'default_session': default_session,
         'default_term':    default_term,
     }
 
     return render(request, 'finance/finance_record_list.html', context)
-
 
 
 
@@ -1342,6 +1394,9 @@ def student_search_api(request):
 
 
 
+from django.db import models
+# ... your other imports ...
+
 @accountant_required
 def finance_summary_view(request):
     user_school = request.user.school
@@ -1357,17 +1412,10 @@ def finance_summary_view(request):
             'class_stats': [],
         })
 
-    session_filter = request.GET.get('session')
-    term_filter    = request.GET.get('term')
-    class_filter   = request.GET.get('class') or None
-
-    rows = []
-    exhausted = []
-    families = []
-    stats = None
-    class_stats = []
-
-    # Distinct classes for the dropdown (school-wide)
+    # 1. Fetch lists first (for dropdowns AND defaults)
+    sessions = list(Session.objects.filter(school=user_school).order_by('name'))
+    terms = list(Term.objects.filter(school=user_school).order_by('order'))
+    
     classes = list(
         FinanceRecord.objects
         .filter(school=user_school)
@@ -1378,6 +1426,34 @@ def finance_summary_view(request):
         .distinct()
         .order_by('student_class')
     )
+
+    # 2. Get URL params
+    session_param = request.GET.get('session')
+    term_param    = request.GET.get('term')
+    class_param   = request.GET.get('class')
+
+    # 3. Apply defaults if parameters are completely missing (initial load)
+    # If the param is present but empty (e.g. ?session=), we use None to mean "All"
+    if session_param is None:
+        session_filter = str(sessions[-1].id) if sessions else None
+    else:
+        session_filter = session_param or None
+
+    if term_param is None:
+        term_filter = str(terms[-1].id) if terms else None
+    else:
+        term_filter = term_param or None
+
+    if class_param is None:
+        class_filter = classes[-1] if classes else None
+    else:
+        class_filter = class_param or None
+
+    rows = []
+    exhausted = []
+    families = []
+    stats = None
+    class_stats = []
 
     if session_filter and term_filter:
         qs = (FinanceRecord.objects
@@ -1512,8 +1588,8 @@ def finance_summary_view(request):
 
     context = {
         'user_school':    user_school,
-        'sessions':       Session.objects.filter(school=user_school).order_by('name'),
-        'terms':          Term.objects.filter(school=user_school).order_by('order'),
+        'sessions':       sessions,
+        'terms':          terms,
         'session_filter': session_filter,
         'term_filter':    term_filter,
         'class_filter':   class_filter,
@@ -1525,6 +1601,7 @@ def finance_summary_view(request):
         'class_stats':    class_stats,
     }
     return render(request, 'finance/finance_summary.html', context)
+
 
     
 @accountant_required

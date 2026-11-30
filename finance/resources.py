@@ -2,7 +2,7 @@ from import_export import resources, fields
 from import_export.widgets import ForeignKeyWidget, DateWidget
 from django.contrib.auth import get_user_model
 import re
-from datetime import datetime as _dt, date as _date
+from datetime import datetime as _dt, date as _date, timedelta
 from .models import FinanceRecord, Session, Term
 from quiz.models import School
 
@@ -36,6 +36,21 @@ from student.models import School   # adjust import path if needed
 User = get_user_model()
 logger = logging.getLogger('finance.import')
 
+import logging
+from import_export import resources, fields
+from import_export.widgets import ForeignKeyWidget, DateWidget
+from django.contrib.auth import get_user_model
+
+from .models import FinanceRecord
+from sms.models import Session, Term
+from student.models import School   # adjust import path if needed
+
+User = get_user_model()
+logger = logging.getLogger('finance.import')
+
+# --- ADD IT HERE ---
+MAX_DATE_DRIFT_DAYS = 120   # a week_start further than this from today is rejected
+# -------------------
 
 # ------------------------------------------------------------------
 # Widgets
@@ -124,20 +139,38 @@ class ScopedAutoCreateUserWidget(ForeignKeyWidget):
 
 
 class FlexibleDateWidget(DateWidget):
-    """Day-first dates: 11/9/2026, 11-09-2026, 2026-09-11, 11 Sep 2026, or real Excel dates."""
-    FORMATS = ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y', '%d.%m.%Y',
-               '%d %b %Y', '%d %B %Y', '%d-%b-%Y', '%Y/%m/%d')
-
+    """Day-first dates. Accepts Excel dates, Excel serial numbers, 2026-11-09,
+    9/11/2026, 9-Nov-2026, 9 November 2026, with trailing text ignored."""
+    FORMATS = (
+        '%Y/%d/%m',   # <--- ADD THIS (2026/7/9 -> Sept 7)
+        '%Y-%d-%m',   # <--- ADD THIS (2026-7-9 -> Sept 7)
+        '%Y-%m-%d',   # Standard ISO
+        '%Y/%m/%d',   # Fallback (2026/11/25 -> Nov 25)
+        '%d/%m/%Y', '%d-%m-%Y', '%d.%m.%Y',
+        '%d/%m/%y', '%d-%m-%y',
+        '%d %b %Y', '%d %B %Y', '%d-%b-%Y', '%d-%B-%Y', '%d/%b/%Y'
+    )
     def clean(self, value, row=None, **kwargs):
         if value in (None, ''):
             return None
-        if isinstance(value, _dt):          # real Excel date-time
+        if isinstance(value, _dt):
             return value.date()
         if isinstance(value, _date):
             return value
-        text = str(value).strip()
-        # Keep only the leading date, so "11/9/2026 second week" still parses
-        m = re.match(r'^(\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}|\d{1,2} [A-Za-z]{3,9} \d{4})', text)
+
+        # Excel serial number (a date stored as 46335, or "46335.0")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            serial = value
+        else:
+            text0 = str(value).replace('\xa0', ' ').strip()
+            serial = float(text0) if re.fullmatch(r'\d{5}(\.0+)?', text0) else None
+        if serial is not None and 30000 < serial < 80000:
+            return (_dt(1899, 12, 30) + timedelta(days=int(serial))).date()
+
+        text = str(value).replace('\xa0', ' ').strip()
+        m = re.match(
+            r'^(\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}'
+            r'|\d{1,2}[ \-/][A-Za-z]{3,9}[ \-/]\d{4})', text)
         if m:
             text = m.group(1)
         for fmt in self.FORMATS:
@@ -145,7 +178,10 @@ class FlexibleDateWidget(DateWidget):
                 return _dt.strptime(text, fmt).date()
             except ValueError:
                 continue
-        raise ValueError(f"Unrecognised date {value!r}. Use DD/MM/YYYY or YYYY-MM-DD.")
+        raise ValueError(
+            f"Cannot read the date {value!r}. Use 9-Nov-2026, 09/11/2026 or 2026-11-09 (day first).")
+
+
 # ------------------------------------------------------------------
 # Resource
 # ------------------------------------------------------------------
@@ -207,6 +243,14 @@ class FinanceRecordResource(resources.ModelResource):
     # ------------------------------------------------------------------
     def before_import(self, dataset, using_transactions, dry_run, **kwargs):
         FinanceRecord._skip_cascade = True
+
+        # Convert every week_start to YYYY-MM-DD and reject swapped or unreadable dates.
+        # A ValueError here is shown on the import page as an error and nothing is saved.
+        if 'week_start' in (dataset.headers or []):
+            idx = dataset.headers.index('week_start')
+            fixed = normalize_week_column(dataset.get_col(idx))
+            del dataset['week_start']
+            dataset.append_col(fixed, header='week_start')
 
     def after_import(self, dataset, result, using_transactions, dry_run, **kwargs):
         FinanceRecord._skip_cascade = False
@@ -324,19 +368,10 @@ class FinanceRecordResource(resources.ModelResource):
                 )
 
                 # Normalize week_start to a date
-                week_dt = None
-                if isinstance(week, _dt):
-                    week_dt = week.date()
-                elif isinstance(week, _date):
-                    week_dt = week
-                elif isinstance(week, str):
-                    for fmt in ('%Y-%m-%d', '%d %b %Y', '%d/%m/%Y',
-                                '%Y/%m/%d', '%d-%m-%Y', '%m/%d/%Y'):
-                        try:
-                            week_dt = _dt.strptime(week.strip(), fmt).date()
-                            break
-                        except ValueError:
-                            continue
+                try:
+                    week_dt = FlexibleDateWidget().clean(week)
+                except ValueError:
+                    week_dt = None
 
                 logger.info(
                     "Fallback: user=%r week=%r(type %s) session=%r term=%r "
@@ -361,7 +396,7 @@ class FinanceRecordResource(resources.ModelResource):
                             student, week_dt, session, term,
                         )
                         
-                        
+
     # ------------------------------------------------------------------
     def before_save_instance(self, instance, using_transactions, dry_run):
         """
@@ -503,3 +538,39 @@ class FinanceRecordResource(resources.ModelResource):
         instance.status          = 'exhausted' if instance.current_balance <= 0 else 'remaining'
 
 
+def normalize_week_column(values):
+    """Return the week_start column as 'YYYY/MM/DD' strings, or raise ValueError listing bad rows."""
+    first_gt12 = second_gt12 = False
+    for v in values:
+        if isinstance(v, str):
+            m = re.match(r'^\s*(\d{1,2})[/\-.](\d{1,2})[/\-.]\d{2,4}', v)
+            if m:
+                first_gt12 |= int(m.group(1)) > 12
+                second_gt12 |= int(m.group(2)) > 12
+    if first_gt12 and second_gt12:
+        raise ValueError("The week_start column mixes day-first and month-first dates. "
+                         "Use one format, for example 2026/11/25.")
+
+    widget, out, problems = FlexibleDateWidget(), [], []
+    today = _date.today()
+    for i, v in enumerate(values, start=2):          # row 2 is the first data row
+        if v in (None, ''):
+            out.append(''); continue
+        try:
+            if second_gt12 and isinstance(v, str):    # month-first file: swap day and month
+                v = re.sub(r'^\s*(\d{1,2})([/\-.])(\d{1,2})', r'\3\2\1', v)
+            d = widget.clean(v)
+        except ValueError as e:
+            problems.append(f"Row {i}: {e}"); continue
+            
+        if abs((d - today).days) > MAX_DATE_DRIFT_DAYS:
+            problems.append(f"Row {i}: {d:%d %b %Y} is more than {MAX_DATE_DRIFT_DAYS} days "
+                            f"from today. Check that the day and month are not swapped.")
+            continue
+            
+        # --- THIS IS THE LINE THAT FORCES THE FORMAT ---
+        out.append(d.strftime('%Y/%m/%d')) 
+        
+    if problems:
+        raise ValueError("; ".join(problems[:10]))
+    return out
