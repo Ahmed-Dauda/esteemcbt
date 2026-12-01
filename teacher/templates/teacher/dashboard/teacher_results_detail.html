@@ -12,7 +12,6 @@
     --danger-hover: #b91c1c;
     --success: #059669;
     --success-hover: #047857;
-    --warning: #d97706;
     --gray-50: #f9fafb;
     --gray-100: #f3f4f6;
     --gray-200: #e5e7eb;
@@ -42,16 +41,19 @@
     margin-bottom: 1.5rem;
   }
   
-  .search-input {
-    flex: 1; min-width: 250px; padding: 0.6rem 1rem; border: 1px solid var(--gray-300);
+  .filter-input {
+    padding: 0.6rem 1rem; border: 1px solid var(--gray-300);
     border-radius: 8px; font-size: 0.875rem; outline: none; transition: border 0.2s;
+    background: var(--white); color: var(--gray-900);
   }
-  .search-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1); }
+  .filter-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1); }
+  .search-input { flex: 1; min-width: 200px; }
+  .class-select { flex: 0 0 180px; cursor: pointer; font-weight: 600; }
 
   .btn {
     display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.6rem 1rem;
     font-size: 0.875rem; font-weight: 600; border-radius: 8px; cursor: pointer;
-    border: 1px solid transparent; transition: all 0.15s; text-decoration: none;
+    border: 1px solid transparent; transition: all 0.15s; text-decoration: none; white-space: nowrap;
   }
   .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-danger { background: #fef2f2; color: var(--danger); border-color: #fecaca; }
@@ -102,7 +104,7 @@
   
   input[type="checkbox"] { width: 1rem; height: 1rem; accent-color: var(--primary); cursor: pointer; }
 
-  /* --- AI Panel styles (kept from original) --- */
+  /* --- AI Panel (Minified) --- */
   #ai-fab { position: fixed; bottom: 1.75rem; right: 1.75rem; z-index: 1050; width: 3rem; height: 3rem; border-radius: 50%; background: var(--primary); color: #fff; border: none; font-size: 1.25rem; cursor: pointer; box-shadow: var(--shadow-md); display: flex; align-items: center; justify-content: center; transition: transform 0.2s; }
   #ai-fab:hover { transform: scale(1.08); }
   #ai-panel { position: fixed; bottom: 5.5rem; right: 1.75rem; z-index: 1049; width: 380px; max-height: 580px; background: #fff; border-radius: 12px; box-shadow: 0 8px 32px rgba(0,0,0,0.12); display: none; flex-direction: column; border: 1px solid var(--gray-200); overflow: hidden; }
@@ -117,12 +119,13 @@
   .ai-msg.user { align-self: flex-end; background: var(--primary); color: #fff; }
   .ai-msg.assistant { align-self: flex-start; background: var(--gray-100); color: var(--gray-900); }
   #ai-input-row { display: flex; gap: 0.5rem; padding: 0.625rem; border-top: 1px solid var(--gray-200); }
-  #ai-input { flex: 1; border: 1px solid var(--gray-300); border-radius: 1.25rem; padding: 0.5rem 0.875rem; font-size: 0.8125rem; resize: none; }
+  #ai-input { flex: 1; border: 1px solid var(--gray-300); border-radius: 1.25rem; padding: 0.5rem 0.875rem; font-size: 0.8125rem; resize: none; outline: none; }
   #ai-send-btn { background: var(--primary); color: #fff; border: none; border-radius: 50%; width: 2.25rem; height: 2.25rem; cursor: pointer; }
 
   @media (max-width: 768px) {
     .action-bar { flex-direction: column; align-items: stretch; }
     .badge-count { margin-left: 0; text-align: center; }
+    .class-select { flex: 1; width: 100%; }
   }
 </style>
 
@@ -132,14 +135,23 @@
   <div class="page-header">
     <div>
         <h2>{{ course.course_name }} - Results</h2>
-        <div class="subtitle">Select specific exam batches below to manage, export, or delete results.</div>
+        <div class="subtitle">Select a class or search to filter results, then expand a group to manage it.</div>
     </div>
     <a href="{% url 'teacher:teacher_results' %}" class="btn btn-secondary">← Back to Courses</a>
   </div>
 
   <!-- Sticky Action Bar -->
   <div class="action-bar">
-    <input type="text" id="globalSearch" class="search-input" placeholder="🔍 Search students across all exams...">
+    
+    <!-- CLASS FILTER DROPDOWN -->
+    <select id="classFilter" class="filter-input class-select">
+        <option value="">All Classes</option>
+        {% for cls in unique_classes %}
+            <option value="{{ cls }}">{{ cls }}</option>
+        {% endfor %}
+    </select>
+
+    <input type="text" id="globalSearch" class="filter-input search-input" placeholder="🔍 Search student names...">
     
     <button type="button" class="btn btn-danger" id="delete-btn" onclick="deleteSelected()">
       🗑️ Delete Selected
@@ -160,7 +172,7 @@
   <div id="accordion-container">
     {% if exam_groups %}
       {% for group in exam_groups %}
-      <div class="exam-group" data-group-id="{{ forloop.counter }}">
+      <div class="exam-group" data-class="{{ group.student_class }}">
         
         <!-- Header -->
         <div class="exam-group-header" onclick="toggleGroup(this)">
@@ -240,9 +252,8 @@
   </div>
 </div>
 
-
 <script>
-// --- AI CONTEXT (Requires all results to be passed) ---
+// --- AI CONTEXT ---
 const RESULTS_CONTEXT = {
     course: "{{ course.course_name }}",
     total_students: {{ results|length }},
@@ -260,17 +271,17 @@ const RESULTS_CONTEXT = {
     ]
 };
 
-// --- ACCORDION LOGIC ---
+// --- ACCORDION & SELECTION LOGIC ---
 function toggleGroup(header) {
     header.classList.toggle('active');
-    const body = header.nextElementSibling;
-    body.classList.toggle('open');
+    header.nextElementSibling.classList.toggle('open');
 }
 
 function toggleGroupSelection(masterCheckbox) {
     const groupBody = masterCheckbox.closest('.exam-group-body');
     const checkboxes = groupBody.querySelectorAll('.check-item');
     checkboxes.forEach(cb => {
+        // Only select rows that are currently visible
         if (cb.closest('tr').style.display !== 'none') {
             cb.checked = masterCheckbox.checked;
         }
@@ -278,12 +289,10 @@ function toggleGroupSelection(masterCheckbox) {
     updateSelectionUI();
 }
 
-// --- SELECTION & UI ---
 function updateSelectionUI() {
     const selected = document.querySelectorAll('.check-item:checked');
     const countSpan = document.getElementById('export-count');
     
-    // Highlight selected rows
     document.querySelectorAll('.check-item').forEach(cb => {
         cb.closest('tr').classList.toggle('selected', cb.checked);
     });
@@ -295,27 +304,33 @@ document.querySelectorAll('.check-item').forEach(cb => {
     cb.addEventListener('change', updateSelectionUI);
 });
 
-// --- SEARCH LOGIC ---
-document.getElementById('globalSearch').addEventListener('input', function(e) {
-    const query = e.target.value.toLowerCase().trim();
+// --- COMBINED FILTER LOGIC (Class Dropdown + Search Box) ---
+function filterGroups() {
+    const classQuery = document.getElementById('classFilter').value.toLowerCase().trim();
+    const searchQuery = document.getElementById('globalSearch').value.toLowerCase().trim();
     const groups = document.querySelectorAll('.exam-group');
     
     groups.forEach(group => {
+        const groupClass = group.getAttribute('data-class').toLowerCase().trim();
         const rows = group.querySelectorAll('.student-row');
-        let visibleInGroup = 0;
+        let visibleRowsInGroup = 0;
         
+        // 1. Filter rows based on search query
         rows.forEach(row => {
             const name = row.querySelector('.student-name').textContent.toLowerCase();
-            const match = name.includes(query);
+            const match = name.includes(searchQuery);
             row.style.display = match ? '' : 'none';
-            if (match) visibleInGroup++;
+            if (match) visibleRowsInGroup++;
         });
 
-        // Show group if it has matches, hide if empty
-        if (visibleInGroup > 0) {
+        // 2. Determine if the entire group should be visible
+        const classMatch = !classQuery || groupClass === classQuery;
+        const hasVisibleRows = visibleRowsInGroup > 0;
+
+        if (classMatch && hasVisibleRows) {
             group.classList.remove('hidden');
-            if (query) {
-                // Auto-expand if searching
+            // Auto-expand if the user is actively filtering/searching
+            if (searchQuery || classQuery) {
                 group.querySelector('.exam-group-header').classList.add('active');
                 group.querySelector('.exam-group-body').classList.add('open');
             }
@@ -323,7 +338,11 @@ document.getElementById('globalSearch').addEventListener('input', function(e) {
             group.classList.add('hidden');
         }
     });
-});
+}
+
+// Attach events to both filters
+document.getElementById('classFilter').addEventListener('change', filterGroups);
+document.getElementById('globalSearch').addEventListener('input', filterGroups);
 
 // --- DELETE LOGIC ---
 function deleteSelected() {
@@ -359,9 +378,10 @@ function deleteSelected() {
 function exportResults(format) {
     let selected = document.querySelectorAll('.check-item:checked');
     
+    // If none selected, export all visible rows
     if (!selected.length) {
         selected = Array.from(document.querySelectorAll('.check-item')).filter(cb => cb.closest('tr').style.display !== 'none');
-        if (!selected.length) { alert('No results to export.'); return; }
+        if (!selected.length) { alert('No results to export based on current filters.'); return; }
     }
 
     const form = document.createElement('form');
@@ -390,10 +410,11 @@ function exportResults(format) {
     form.submit();
 }
 
-// --- AI ASSISTANT LOGIC (Simplified for brevity, uses same logic as before) ---
+// --- AI ASSISTANT LOGIC ---
 let aiIsBusy = false;
 function toggleAiPanel() { document.getElementById('ai-panel').classList.toggle('open'); }
 function sendSuggestion(text) { document.getElementById('ai-input').value = text; sendAiMessage(); }
+
 async function sendAiMessage() {
     if (aiIsBusy) return;
     const input = document.getElementById('ai-input');
@@ -417,7 +438,7 @@ async function sendAiMessage() {
             headers: { 'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token }}' },
             body: JSON.stringify({ message: msg, context: RESULTS_CONTEXT })
         });
-        thinking.textContent = ''; // Clear thinking
+        thinking.textContent = ''; 
         
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -425,7 +446,6 @@ async function sendAiMessage() {
             const { done, value } = await reader.read();
             if (done) break;
             const chunk = decoder.decode(value, { stream: true });
-            // Basic text parsing for SSE
             const lines = chunk.split('\n');
             for (const line of lines) {
                 if (line.startsWith('data: ')) {
@@ -444,7 +464,7 @@ async function sendAiMessage() {
     }
 }
 
-// Init
+// Initialize
 updateSelectionUI();
 </script>
 

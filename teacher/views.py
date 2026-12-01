@@ -2851,7 +2851,7 @@ from django.contrib.auth.decorators import login_required
 def teacher_course_results_view(request, course_id):
     course = get_object_or_404(Course, id=course_id)
 
-    # Handle both AJAX and regular form submissions (Deletion)
+    # --- Handle Deletion (POST) ---
     if request.method == "POST":
         if request.headers.get('x-requested-with') == 'XMLHttpRequest':
             selected_ids = request.POST.getlist('selected_results[]')
@@ -2877,7 +2877,7 @@ def teacher_course_results_view(request, course_id):
             else:
                 messages.warning(request, 'No results selected for deletion.')
 
-    # Fetch all results (ordered newest first)
+    # --- Fetch Results ---
     results = (
         Result.objects
         .select_related('student', 'exam', 'term', 'session', 'exam_type')
@@ -2891,11 +2891,14 @@ def teacher_course_results_view(request, course_id):
         )
     )
 
-    # --- GROUP THE RESULTS ---
+    # --- Group Results & Extract Unique Classes ---
     groups = defaultdict(list)
+    unique_classes = set() # Tracks all classes for the dropdown
+
     for r in results:
-        # Try to get class from student or exam
+        # Safe fallbacks for missing data
         student_class = getattr(r.student, 'student_class', None) or getattr(r, 'student_class', 'N/A')
+        unique_classes.add(student_class)
         
         session_name = r.session.name if r.session else "N/A"
         term_name = r.term.name if r.term else "N/A"
@@ -2904,6 +2907,7 @@ def teacher_course_results_view(request, course_id):
         key = (student_class, session_name, term_name, exam_type_name)
         groups[key].append(r)
 
+    # Convert to a list of dictionaries for the template to loop over
     exam_groups = []
     for (cls, sess, term, exam_type), records in groups.items():
         exam_groups.append({
@@ -2917,8 +2921,9 @@ def teacher_course_results_view(request, course_id):
 
     return render(request, 'teacher/dashboard/teacher_results_detail.html', {
         'course': course,
-        'results': results,         # Kept for the AI Assistant
-        'exam_groups': exam_groups, # Used for the new UI
+        'results': results,         # Passed for AI context
+        'exam_groups': exam_groups, # The grouped accordion data
+        'unique_classes': sorted(list(unique_classes)), # The dropdown options
     })
 
     
