@@ -1,5 +1,6 @@
 from import_export import resources, fields
-from import_export.widgets import ForeignKeyWidget, DateWidget
+from import_export.widgets import ForeignKeyWidget, DateWidget, DecimalWidget
+from decimal import Decimal, InvalidOperation
 from django.contrib.auth import get_user_model
 import re
 from datetime import datetime as _dt, date as _date, timedelta
@@ -138,6 +139,41 @@ class ScopedAutoCreateUserWidget(ForeignKeyWidget):
         return new_user
 
 
+class CustomDecimalWidget(DecimalWidget):
+    """
+    Custom widget to handle Excel numeric fields.
+    Strips out commas and currency symbols, but explicitly rejects dates.
+    """
+    def clean(self, value, row=None, *args, **kwargs):
+        if value is None or value == '' or str(value).strip().lower() in ('none', 'null', 'nan', 'na', '-'):
+            return None
+            
+        if isinstance(value, str):
+            val_str = str(value).strip()
+
+            # 1. Check if this looks like a date (e.g., "2026-Oct-02" or "Oct 2")
+            # If it contains letters (excluding common currency prefixes like N, ₦), it's a mistake.
+            if re.search(r'[a-zA-Z]', val_str):
+                raise ValueError(
+                    f"Invalid number '{val_str}' found in a money column (like Initial Deposit). "
+                    f"Did you accidentally paste the 'week_start' column or a date here? "
+                    f"Please check your Excel file."
+                )
+
+            # 2. Clean commas and currency symbols safely
+            cleaned = val_str.replace(',', '').replace('₦', '').replace('N', '').replace('$', '').strip()
+            
+            if not cleaned or cleaned == '-' or cleaned == '.':
+                return None
+                
+            try:
+                return Decimal(cleaned)
+            except InvalidOperation:
+                return None
+                
+        return super().clean(value, row, *args, **kwargs)
+
+
 class FlexibleDateWidget(DateWidget):
     """Day-first dates. Accepts Excel dates, Excel serial numbers, 2026-11-09,
     9/11/2026, 9-Nov-2026, 9 November 2026, with trailing text ignored."""
@@ -228,11 +264,23 @@ class FinanceRecordResource(resources.ModelResource):
         attribute='term',
         widget=SchoolScopedFKWidget(Term, field='name'),
     )
+    # rr
     week_start = fields.Field(
         column_name='week_start',
         attribute='week_start',
         widget=FlexibleDateWidget(),
     )
+    
+    # Attach CustomDecimalWidget to ALL money fields
+    initial_total_deposit = fields.Field(attribute='initial_total_deposit', widget=CustomDecimalWidget())
+    school_shop = fields.Field(attribute='school_shop', widget=CustomDecimalWidget())
+    caps = fields.Field(attribute='caps', widget=CustomDecimalWidget())
+    haircut = fields.Field(attribute='haircut', widget=CustomDecimalWidget())
+    others = fields.Field(attribute='others', widget=CustomDecimalWidget())
+    total_deposit = fields.Field(attribute='total_deposit', widget=CustomDecimalWidget())
+    total_expense = fields.Field(attribute='total_expense', widget=CustomDecimalWidget())
+    balance_brought_forward = fields.Field(attribute='balance_brought_forward', widget=CustomDecimalWidget())
+    current_balance = fields.Field(attribute='current_balance', widget=CustomDecimalWidget())
 
     class Meta:
         model = FinanceRecord
@@ -342,28 +390,7 @@ class FinanceRecordResource(resources.ModelResource):
             if src in row and dest not in row:
                 row[dest] = row.pop(src)
 
-        # =====================================================================
-        # NEW: Clean Decimal Fields (Fixes decimal.ConversionSyntax error)
-        # =====================================================================
-        decimal_fields = [
-            'initial_total_deposit', 'school_shop', 'caps', 'haircut', 
-            'others', 'total_deposit', 'total_expense', 
-            'balance_brought_forward', 'current_balance'
-        ]
-        
-        for field in decimal_fields:
-            if field in row and row[field] is not None:
-                val = str(row[field]).strip()
-                # Remove commas, currency symbols, and spaces
-                val = val.replace(',', '').replace('₦', '').replace('N', '').replace('$', '').strip()
-                
-                # Handle empty strings or 'None' text
-                if val == '' or val.lower() == 'none':
-                    row[field] = '0'
-                else:
-                    row[field] = val
-        # =====================================================================
-
+        # Note: Decimal fields are automatically cleaned by CustomDecimalWidget above.
         row_number = kwargs.get('row_number', '?')
 
         # ---- Normalize sn ----
@@ -517,6 +544,7 @@ class FinanceRecordResource(resources.ModelResource):
         )
         instance.current_balance = instance.total_deposit - instance.total_expense
         instance.status          = 'exhausted' if instance.current_balance <= 0 else 'remaining'
+
 
 
 def normalize_week_column(values):
