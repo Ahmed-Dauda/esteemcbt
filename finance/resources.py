@@ -197,7 +197,8 @@ def normalize_week_column(values):
         if abs((d - today).days) > MAX_DATE_DRIFT_DAYS:
             problems.append(f"Row {i}: {d:%d %b %Y} is more than {MAX_DATE_DRIFT_DAYS} days from today.")
             continue
-        out.append(d.strftime('%Y/%m/%d')) 
+        # --- THIS IS THE LINE THAT FORCES THE FORMAT ---
+        out.append(d.strftime('%Y-%m-%d')) 
         
     if problems:
         raise ValueError("; ".join(problems[:10]))
