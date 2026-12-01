@@ -141,22 +141,10 @@ class ScopedAutoCreateUserWidget(ForeignKeyWidget):
 class FlexibleDateWidget(DateWidget):
     """Day-first dates. Accepts Excel dates, Excel serial numbers, 2026-11-09,
     9/11/2026, 9-Nov-2026, 9 November 2026, with trailing text ignored."""
-    FORMATS = (
-        '%Y-%m-%d',      # 2026-11-09
-        '%Y/%d/%m',      # 2026/9/11 (Year/Day/Month)
-        '%Y/%m/%d',      # 2026/11/9 (Year/Month/Day)
-        '%m/%d/%Y',      # 11/9/2026 (US Month/Day/Year) <--- ADDED
-        '%m-%d-%Y',      # 11-9-2026 (US Month-Day-Year) <--- ADDED
-        '%d/%m/%Y',      # 9/11/2026 (UK Day/Month/Year)
-        '%d-%m-%Y', 
-        '%d.%m.%Y',
-        '%d/%m/%y', 
-        '%d-%m-%y',
-        '%d %b %Y', 
-        '%d %B %Y', 
-        '%d-%b-%Y', 
-        '%d-%B-%Y', 
-        '%d/%b/%Y')
+    FORMATS = ('%Y-%m-%d', '%Y/%m/%d', '%d/%m/%Y', '%d-%m-%Y', '%d.%m.%Y',
+               '%d/%m/%y', '%d-%m-%y',
+               '%d %b %Y', '%d %B %Y', '%d-%b-%Y', '%d-%B-%Y', '%d/%b/%Y')
+    
     
     def clean(self, value, row=None, **kwargs):
         if value in (None, ''):
@@ -190,6 +178,32 @@ class FlexibleDateWidget(DateWidget):
             f"Cannot read the date {value!r}. Use 9-Nov-2026, 09/11/2026 or 2026-11-09 (day first).")
 
 
+
+from django.db.models import F as _F
+
+def rebuild_chain(student_id, session_id):
+    """Recompute BBF, totals and status for one student's session, oldest row first.
+    The first row keeps its stored opening balance; every later row opens at the previous balance."""
+    running = None
+    rows = (FinanceRecord.objects
+            .filter(student_id=student_id, session_id=session_id)
+            .order_by('term__order', _F('week_start').asc(nulls_first=True), 'sn'))
+    for r in rows:
+        bbf = r._d(r.balance_brought_forward) if running is None else running
+        expense = r.compute_expense()
+        total = r._d(r.initial_total_deposit) + bbf
+        bal = total - expense
+        FinanceRecord.objects.filter(pk=r.pk).update(
+            total_expense=expense, balance_brought_forward=bbf, total_deposit=total,
+            current_balance=bal, status='exhausted' if bal <= 0 else 'remaining')
+        running = bal
+
+def _col(dataset, *names):
+    """Index of the first header matching any of names (case/space-insensitive), else None."""
+    for i, h in enumerate(dataset.headers or []):
+        if str(h).strip().lower() in names:
+            return i
+    return None
 # ------------------------------------------------------------------
 # Resource
 # ------------------------------------------------------------------
@@ -248,20 +262,46 @@ class FinanceRecordResource(resources.ModelResource):
         skip_unchanged = True
         report_skipped = False
 
+    
     # ------------------------------------------------------------------
     def before_import(self, dataset, using_transactions, dry_run, **kwargs):
-        FinanceRecord._skip_cascade = True
-
-        # Convert every week_start to YYYY-MM-DD and reject swapped or unreadable dates.
-        # A ValueError here is shown on the import page as an error and nothing is saved.
-        if 'week_start' in (dataset.headers or []):
-            idx = dataset.headers.index('week_start')
+        idx = _col(dataset, 'week_start', 'week')
+        if idx is not None:
             fixed = normalize_week_column(dataset.get_col(idx))
-            del dataset['week_start']
+            del dataset[dataset.headers[idx]]
             dataset.append_col(fixed, header='week_start')
+
+        FinanceRecord._skip_cascade = True      # last, so a rejected file never leaves it on
 
     def after_import(self, dataset, result, using_transactions, dry_run, **kwargs):
         FinanceRecord._skip_cascade = False
+        if dry_run:
+            return
+        u_idx = _col(dataset, 'username', 'student')
+        if u_idx is None:
+            return
+        users = {str(v).strip() for v in dataset.get_col(u_idx) if v}
+        qs = FinanceRecord.objects.filter(student__username__in=users)
+
+        s_idx = _col(dataset, 'session')
+        if s_idx is not None:
+            sessions = {str(v).strip() for v in dataset.get_col(s_idx) if v}
+            qs = qs.filter(session__name__in=sessions)
+
+        # usernames are not unique in NewUser, so limit the rebuild to the importer's school
+        request = kwargs.get('request')
+        school = getattr(getattr(request, 'user', None), 'school', None)
+        if school:
+            qs = qs.filter(school=school)
+
+        for sid, ses in qs.values_list('student_id', 'session_id').distinct():
+            rebuild_chain(sid, ses)
+
+    def import_data(self, *args, **kwargs):
+        try:
+            return super().import_data(*args, **kwargs)
+        finally:
+            FinanceRecord._skip_cascade = False   # never stays on after a failed import
 
     # ------------------------------------------------------------------
     def before_import_row(self, row, **kwargs):

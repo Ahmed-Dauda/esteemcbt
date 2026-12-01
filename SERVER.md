@@ -77,3 +77,21 @@ systemctl status nginx
 
 scp root@204.168.237.20:/var/www/esteemcbt/quiz/tasks.py ./quiz/tasks.py
 scp root@204.168.237.20:/var/www/esteemcbt/school/settings.py ./school/settings.py
+
+<!-- local machine -->
+
+git add -A
+git commit -m "Fix _dt import in FlexibleDateWidget"
+git push origin main -v
+git fetch origin
+git log -1 --oneline
+git log origin/main -1 --oneline
+
+<!-- server -->
+
+cd /var/www/esteemcbt && source venv/bin/activate
+git fetch origin && git reset --hard origin/main
+git log -1 --oneline
+grep -n "^from datetime import" finance/resources.py
+sudo systemctl restart esteemcbt.service celery-esteemcbt.service celerybeat-esteemcbt.service
+systemctl is-active esteemcbt.service
