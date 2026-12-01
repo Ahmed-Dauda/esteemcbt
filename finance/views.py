@@ -1,6 +1,12 @@
 # Create your views here.
 from .models import FinanceRecord, School, Session, Term
 import tablib
+import os
+import uuid
+import tempfile  # <--- ADD THIS
+from datetime import datetime, timedelta
+import tablib
+# ... rest of your imports ...
 from django.views.decorators.http import require_POST
 from urllib.parse import urlencode
 from django.db import transaction
@@ -38,7 +44,7 @@ from .models import FinanceRecord
 from django.shortcuts import render, redirect
 from django.urls import reverse_lazy
 from tablib import Dataset
-from finance.resources import FinanceRecordResource
+from finance.resources import CustomDecimalWidget, FinanceRecordResource, FlexibleDateWidget
 from django.db.models import Prefetch
 from django.contrib.auth.decorators import login_required
 from django.db.models import Max
@@ -390,13 +396,30 @@ def _drop_ghost_rows(dataset):
     return clean_ds
 
 
+import os
+import uuid
+from datetime import datetime
+import tablib
+from django.shortcuts import render
+from django.http import HttpResponse
+from django.contrib import messages
+from django.contrib.auth import get_user_model
+from django.contrib.auth.decorators import login_required
+from .models import FinanceRecord
+from .forms import UploadFileForm
+
+User = get_user_model()
+
+# Ensure these are defined somewhere in your settings or top of the file
+IMPORT_TTL = timedelta(minutes=30)
+# Use the OS-specific temp directory (works on Windows, Mac, and Linux)
+IMPORT_TMP_DIR = tempfile.gettempdir() 
+
 @accountant_required
 def finance_record_import_view(request):
     user_school = request.user.school
     if user_school is None:
         return HttpResponse("No school assigned to your account.", status=403)
-
-    User = get_user_model()
 
     # ================================================================
     # CONFIRM stage — reuse the stashed file
@@ -498,8 +521,58 @@ def finance_record_import_view(request):
         # ---- Strip empty/ghost rows ----
         dataset = _drop_ghost_rows(dataset)
 
-        # ---- Dry-run — natural-key fallback already ran in before_import_row,
-        #      so result.rows has accurate new/update flags ----
+        # ================================================================
+        # NEW: Build preview rows for the template
+        # ================================================================
+        preview_rows = []
+        date_widget = FlexibleDateWidget()
+        decimal_widget = CustomDecimalWidget()
+
+        # Helper to safely extract values regardless of header casing/spaces
+        def get_val(row, possible_keys):
+            for k in possible_keys:
+                if k in row and row[k] not in (None, ''):
+                    return row[k]
+                # Fallback for case-insensitive matching
+                for rk, rv in row.items():
+                    if str(rk).strip().lower().replace(' ', '_') == k:
+                        return rv
+            return ''
+
+        # Take the first 10 rows
+        for row_dict in dataset.dict[:10]:
+            raw_date = get_val(row_dict, ['week_start', 'week'])
+            raw_deposit = get_val(row_dict, ['initial_total_deposit', 'deposit', 'new_deposit'])
+            raw_user = get_val(row_dict, ['username', 'student', 'student_name'])
+            raw_class = get_val(row_dict, ['student_class', 'class'])
+
+            formatted_date = raw_date
+            if raw_date:
+                try:
+                    parsed_d = date_widget.clean(raw_date)
+                    if parsed_d:
+                        formatted_date = parsed_d.strftime('%d %b %Y')
+                except Exception:
+                    pass # Keep raw if parsing fails
+
+            formatted_deposit = raw_deposit
+            if raw_deposit:
+                try:
+                    parsed_d = decimal_widget.clean(raw_deposit)
+                    if parsed_d is not None:
+                        formatted_deposit = parsed_d
+                except Exception:
+                    pass
+
+            preview_rows.append({
+                'username': raw_user,
+                'week_start': formatted_date,
+                'deposit': formatted_deposit,
+                'class': raw_class,
+            })
+        # ================================================================
+
+        # ---- Dry-run ----
         resource = FinanceRecordResource()
         result = resource.import_data(
             dataset, dry_run=True, raise_errors=False, request=request,
@@ -512,11 +585,11 @@ def finance_record_import_view(request):
                 'validation_errors': result.invalid_rows,
             })
 
-        # ---- Counts from the dry-run's per-row flags ----
+        # ---- Counts ----
         created_count = sum(1 for r in result.rows if r.import_type == 'new')
         updated_count = sum(1 for r in result.rows if r.import_type == 'update')
 
-        # ---- Cross-school sn check (only for rows that carried an explicit sn) ----
+        # ---- Cross-school sn check ----
         cross_school = []
         for i, row in enumerate(dataset.dict, start=1):
             sn = row.get('sn')
@@ -530,7 +603,7 @@ def finance_record_import_view(request):
             if rec and rec.school_id != user_school.id:
                 cross_school.append((i, sn_int, str(rec.school)))
 
-        # ---- New users that will be created ----
+        # ---- New users ----
         file_usernames = {
             str(r.get('username', '')).strip()
             for r in dataset.dict if r.get('username')
@@ -559,6 +632,7 @@ def finance_record_import_view(request):
             'preview_global_conflicts': global_conflicts,
             'can_import': not cross_school and not global_conflicts,
             'preview_filename': upload.name,
+            'preview_rows': preview_rows, # <--- NEW: Passed to template
         })
 
     # ================================================================
@@ -568,7 +642,6 @@ def finance_record_import_view(request):
     request.session.pop('finance_import_stash', None)
     return render(request, 'finance/import_records.html',
                   {'form': UploadFileForm()})
-
 
 
 

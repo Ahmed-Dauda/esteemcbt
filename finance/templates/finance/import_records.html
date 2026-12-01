@@ -21,7 +21,7 @@
             border: 1px solid #28a745;
             border-radius: 8px;
             box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
-            width: 720px;
+            width: 850px; /* Slightly wider to fit the preview table */
             max-width: 100%;
             padding: 20px;
         }
@@ -106,6 +106,43 @@
         }
         .stat-new .number    { color: #0c5460; }
         .stat-update .number { color: #856404; }
+
+        /* NEW STYLES FOR PREVIEW TABLE */
+        .preview-table-container {
+            margin-top: 20px;
+            border: 1px solid #dee2e6;
+            border-radius: 6px;
+            overflow: hidden;
+        }
+        .preview-table-header {
+            background: #f8f9fa;
+            padding: 10px 15px;
+            border-bottom: 1px solid #dee2e6;
+            font-weight: bold;
+            color: #495057;
+        }
+        .preview-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.9rem;
+        }
+        .preview-table th, .preview-table td {
+            padding: 10px 15px;
+            text-align: left;
+            border-bottom: 1px solid #dee2e6;
+        }
+        .preview-table th {
+            background: #f1f3f5;
+            font-weight: 600;
+            color: #495057;
+        }
+        .preview-table tr:last-child td {
+            border-bottom: none;
+        }
+        .preview-table .date-cell {
+            font-weight: bold;
+            color: #0c5460;
+        }
     </style>
 </head>
 <body>
@@ -164,6 +201,36 @@
                         <span class="label">Updates (by sn)</span>
                     </div>
                 </div>
+
+                {# --- NEW DATA PREVIEW TABLE --- #}
+                {% if preview_rows %}
+                <div class="preview-table-container">
+                    <div class="preview-table-header">
+                        <i class="fas fa-table"></i> Data Preview (First 10 Rows)
+                    </div>
+                    <table class="preview-table">
+                        <thead>
+                            <tr>
+                                <th>Student Username</th>
+                                <th>Class</th>
+                                <th>Week Start (Date)</th>
+                                <th>Deposit</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in preview_rows %}
+                            <tr>
+                                <td>{{ row.username }}</td>
+                                <td>{{ row.class }}</td>
+                                <td class="date-cell">{{ row.week_start }}</td>
+                                <td>{{ row.deposit }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% endif %}
+                {# ------------------------------ #}
 
                 {% if preview_new_users %}
                     <div style="margin-top:12px;">
