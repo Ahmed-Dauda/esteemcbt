@@ -2839,24 +2839,28 @@ from django.shortcuts import get_object_or_404, render
 
 
 
+from collections import defaultdict
+from django.db.models.functions import Lower
+from django.shortcuts import render, get_object_or_404, redirect
+from django.contrib import messages
+from django.http import JsonResponse
+from django.contrib.auth.decorators import login_required
+
+
 @login_required(login_url='teacher:teacher_login')
 def teacher_course_results_view(request, course_id):
     course = get_object_or_404(Course, id=course_id)
 
-    # Handle both AJAX and regular form submissions
+    # Handle both AJAX and regular form submissions (Deletion)
     if request.method == "POST":
-        # Check for AJAX request
         if request.headers.get('x-requested-with') == 'XMLHttpRequest':
             selected_ids = request.POST.getlist('selected_results[]')
         else:
-            # Regular form submission
             selected_ids = request.POST.getlist('selected_results')
         
         if selected_ids:
             try:
                 count = Result.objects.filter(id__in=selected_ids).delete()[0]
-                
-                # Return JSON for AJAX, redirect for regular form
                 if request.headers.get('x-requested-with') == 'XMLHttpRequest':
                     return JsonResponse({'status': 'success', 'deleted_count': count})
                 else:
@@ -2873,19 +2877,48 @@ def teacher_course_results_view(request, course_id):
             else:
                 messages.warning(request, 'No results selected for deletion.')
 
+    # Fetch all results (ordered newest first)
     results = (
         Result.objects
         .select_related('student', 'exam', 'term', 'session', 'exam_type')
         .filter(exam=course)
         .order_by(
+            '-session__name', 
+            '-term__order', 
+            '-exam_type__name', 
             Lower('student__first_name').asc(nulls_last=True),
             Lower('student__last_name').asc(nulls_last=True)
         )
     )
 
+    # --- GROUP THE RESULTS ---
+    groups = defaultdict(list)
+    for r in results:
+        # Try to get class from student or exam
+        student_class = getattr(r.student, 'student_class', None) or getattr(r, 'student_class', 'N/A')
+        
+        session_name = r.session.name if r.session else "N/A"
+        term_name = r.term.name if r.term else "N/A"
+        exam_type_name = r.exam_type.name if r.exam_type else "N/A"
+
+        key = (student_class, session_name, term_name, exam_type_name)
+        groups[key].append(r)
+
+    exam_groups = []
+    for (cls, sess, term, exam_type), records in groups.items():
+        exam_groups.append({
+            'student_class': cls,
+            'session': sess,
+            'term': term,
+            'exam_type': exam_type,
+            'results': records,
+            'count': len(records)
+        })
+
     return render(request, 'teacher/dashboard/teacher_results_detail.html', {
         'course': course,
-        'results': results,
+        'results': results,         # Kept for the AI Assistant
+        'exam_groups': exam_groups, # Used for the new UI
     })
 
     
