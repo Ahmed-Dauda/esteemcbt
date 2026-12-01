@@ -840,6 +840,11 @@ from django.db.models import Q
 from datetime import datetime
 from django.db.models import Q
 
+from django.shortcuts import render, redirect
+from django.db.models import Q
+from datetime import datetime
+# ... your other imports ...
+
 @accountant_required
 def finance_record_view(request):
     user_school = request.user.school
@@ -893,28 +898,47 @@ def finance_record_view(request):
         default_session = str(newest_session.id) if newest_session else None
         default_term    = str(first_term.id)     if first_term     else None
 
-    # ---- Filter params ----
+    # ==================================================================
+    # SESSION PERSISTENCE & RESET LOGIC
+    # ==================================================================
+    # 1. Handle explicit reset
+    if request.GET.get('reset') == '1':
+        request.session.pop('fin_filter_session', None)
+        request.session.pop('fin_filter_term', None)
+        request.session.pop('fin_filter_class', None)
+        return redirect('finance:finance_record_view')
+
+    # 2. Extract URL Params
     session_param   = request.GET.get('session')
     term_param      = request.GET.get('term')
-    class_filter    = request.GET.get('class') or None
+    class_param     = request.GET.get('class')
     school_filter   = request.GET.get('school')
-    
-    # New Filters
     username_filter = request.GET.get('username') or None
     date_filter     = request.GET.get('date') or None
 
-    session_filter = default_session if session_param is None else (session_param or None)
-    term_filter    = default_term    if term_param    is None else (term_param    or None)
+    # 3. Save to session if explicitly searched
+    if session_param is not None:
+        request.session['fin_filter_session'] = session_param
+    if term_param is not None:
+        request.session['fin_filter_term'] = term_param
+    if class_param is not None:
+        request.session['fin_filter_class'] = class_param
 
-    # ---- Distinct classes — scoped to current session + term ----
-    classes_qs = FinanceRecord.objects.filter(school=user_school)
-    if session_filter:
-        classes_qs = classes_qs.filter(session_id=session_filter)
-    if term_filter:
-        classes_qs = classes_qs.filter(term_id=term_filter)
+    # 4. Determine final session & term (URL -> Session -> Defaults)
+    if session_param is None:
+        session_filter = request.session.get('fin_filter_session', default_session) or None
+    else:
+        session_filter = session_param or None
 
+    if term_param is None:
+        term_filter = request.session.get('fin_filter_term', default_term) or None
+    else:
+        term_filter = term_param or None
+
+    # ---- ALL Distinct classes (School-wide, ignoring session/term) ----
     classes = list(
-        classes_qs
+        FinanceRecord.objects
+        .filter(school=user_school)
         .exclude(student_class__isnull=True)
         .exclude(student_class='')
         .exclude(student_class='NA')
@@ -922,6 +946,22 @@ def finance_record_view(request):
         .distinct()
         .order_by('student_class')
     )
+
+    # 5. Determine final class filter (URL -> Session -> Latest Class)
+    if class_param is None:
+        session_class = request.session.get('fin_filter_class')
+        if session_class is not None:
+            class_filter = session_class or None
+        else:
+            class_filter = classes[-1] if classes else None
+    else:
+        class_filter = class_param or None
+
+    # 6. Safety Net: If the saved class somehow isn't in the list, append it
+    if class_filter and class_filter not in classes:
+        classes.append(class_filter)
+        classes.sort()
+    # ==================================================================
 
     # ---- Base queryset ----
     records = (FinanceRecord.objects
@@ -948,7 +988,6 @@ def finance_record_view(request):
         parsed_date = None
         clean_date = date_filter.strip()
         
-        # 1. Try exact date formats
         for fmt in ('%Y-%m-%d', '%d %b %Y', '%d %B %Y', '%d/%m/%Y', '%Y/%m/%d'):
             try:
                 parsed_date = datetime.strptime(clean_date, fmt).date()
@@ -959,10 +998,8 @@ def finance_record_view(request):
         if parsed_date:
             records = records.filter(week_start=parsed_date)
         else:
-            # 2. Try year only (e.g., "2027")
             if clean_date.isdigit() and len(clean_date) == 4:
                 records = records.filter(week_start__year=clean_date)
-            # 3. Try Month Year (e.g., "Jan 2027")
             else:
                 for fmt in ('%b %Y', '%B %Y'):
                     try:
@@ -999,7 +1036,6 @@ def finance_record_view(request):
     }
 
     return render(request, 'finance/finance_record_list.html', context)
-
 
 
 class FinanceRecordUpdateView(AccountantRequiredMixin, UpdateView):
@@ -1577,6 +1613,10 @@ def student_search_api(request):
 from django.db import models
 # ... your other imports ...
 
+from django.shortcuts import render, redirect
+from django.db import models
+# ... your other imports ...
+
 @accountant_required
 def finance_summary_view(request):
     user_school = request.user.school
@@ -1596,6 +1636,7 @@ def finance_summary_view(request):
     sessions = list(Session.objects.filter(school=user_school).order_by('name'))
     terms = list(Term.objects.filter(school=user_school).order_by('order'))
     
+    # Get ALL classes for the school, regardless of session/term
     classes = list(
         FinanceRecord.objects
         .filter(school=user_school)
@@ -1607,27 +1648,59 @@ def finance_summary_view(request):
         .order_by('student_class')
     )
 
+    # ==================================================================
+    # SESSION PERSISTENCE LOGIC
+    # ==================================================================
+    # 1. Handle explicit reset (using unique session keys for summary page)
+    if request.GET.get('reset') == '1':
+        request.session.pop('fin_sum_filter_session', None)
+        request.session.pop('fin_sum_filter_term', None)
+        request.session.pop('fin_sum_filter_class', None)
+        return redirect('finance:finance_summary')
+
     # 2. Get URL params
     session_param = request.GET.get('session')
     term_param    = request.GET.get('term')
     class_param   = request.GET.get('class')
 
-    # 3. Apply defaults if parameters are completely missing (initial load)
-    # If the param is present but empty (e.g. ?session=), we use None to mean "All"
+    # 3. Save to session if explicitly searched
+    if session_param is not None:
+        request.session['fin_sum_filter_session'] = session_param
+    if term_param is not None:
+        request.session['fin_sum_filter_term'] = term_param
+    if class_param is not None:
+        request.session['fin_sum_filter_class'] = class_param
+
+    # 4. Determine defaults
+    default_session = str(sessions[-1].id) if sessions else None
+    default_term    = str(terms[-1].id) if terms else None
+    default_class   = classes[-1] if classes else None
+
+    # 5. Determine final filters (URL -> Session -> Default)
     if session_param is None:
-        session_filter = str(sessions[-1].id) if sessions else None
+        session_filter = request.session.get('fin_sum_filter_session', default_session) or None
     else:
         session_filter = session_param or None
 
     if term_param is None:
-        term_filter = str(terms[-1].id) if terms else None
+        term_filter = request.session.get('fin_sum_filter_term', default_term) or None
     else:
         term_filter = term_param or None
 
     if class_param is None:
-        class_filter = classes[-1] if classes else None
+        session_class = request.session.get('fin_sum_filter_class')
+        if session_class is not None:
+            class_filter = session_class or None
+        else:
+            class_filter = default_class
     else:
         class_filter = class_param or None
+
+    # 6. Safety Net: If the saved class somehow isn't in the list, append it
+    if class_filter and class_filter not in classes:
+        classes.append(class_filter)
+        classes.sort()
+    # ==================================================================
 
     rows = []
     exhausted = []
@@ -1781,7 +1854,6 @@ def finance_summary_view(request):
         'class_stats':    class_stats,
     }
     return render(request, 'finance/finance_summary.html', context)
-
 
     
 @accountant_required

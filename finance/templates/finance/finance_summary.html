@@ -509,9 +509,9 @@ table.light th.num, table.light td.num { text-align: right; font-variant-numeric
             </button>
         </div>
         <div class="filter-actions">
-            <a href="{% url 'finance:finance_summary' %}" class="btn btn-ghost">
-                <i class="fas fa-rotate-left"></i> Clear
-            </a>
+<a href="{% url 'finance:finance_summary' %}?reset=1" class="btn btn-ghost">
+    <i class="fas fa-rotate-left"></i> Clear
+</a>
         </div>
     </form>
 
