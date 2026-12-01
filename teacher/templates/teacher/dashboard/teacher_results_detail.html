@@ -135,7 +135,7 @@
   <div class="page-header">
     <div>
         <h2>{{ course.course_name }} - Results</h2>
-        <div class="subtitle">Select a class or search to filter results, then expand a group to manage it.</div>
+        <div class="subtitle">Results are automatically filtered to match the course class. Use the dropdown to see others.</div>
     </div>
     <a href="{% url 'teacher:teacher_results' %}" class="btn btn-secondary">← Back to Courses</a>
   </div>
@@ -147,7 +147,8 @@
     <select id="classFilter" class="filter-input class-select">
         <option value="">All Classes</option>
         {% for cls in unique_classes %}
-            <option value="{{ cls }}">{{ cls }}</option>
+            <!-- Pre-select the class if it matches the course's extracted class -->
+            <option value="{{ cls }}" {% if cls == default_class or default_class in cls %}selected{% endif %}>{{ cls }}</option>
         {% endfor %}
     </select>
 
@@ -281,7 +282,6 @@ function toggleGroupSelection(masterCheckbox) {
     const groupBody = masterCheckbox.closest('.exam-group-body');
     const checkboxes = groupBody.querySelectorAll('.check-item');
     checkboxes.forEach(cb => {
-        // Only select rows that are currently visible
         if (cb.closest('tr').style.display !== 'none') {
             cb.checked = masterCheckbox.checked;
         }
@@ -315,7 +315,6 @@ function filterGroups() {
         const rows = group.querySelectorAll('.student-row');
         let visibleRowsInGroup = 0;
         
-        // 1. Filter rows based on search query
         rows.forEach(row => {
             const name = row.querySelector('.student-name').textContent.toLowerCase();
             const match = name.includes(searchQuery);
@@ -323,13 +322,11 @@ function filterGroups() {
             if (match) visibleRowsInGroup++;
         });
 
-        // 2. Determine if the entire group should be visible
         const classMatch = !classQuery || groupClass === classQuery;
         const hasVisibleRows = visibleRowsInGroup > 0;
 
         if (classMatch && hasVisibleRows) {
             group.classList.remove('hidden');
-            // Auto-expand if the user is actively filtering/searching
             if (searchQuery || classQuery) {
                 group.querySelector('.exam-group-header').classList.add('active');
                 group.querySelector('.exam-group-body').classList.add('open');
@@ -340,9 +337,11 @@ function filterGroups() {
     });
 }
 
-// Attach events to both filters
 document.getElementById('classFilter').addEventListener('change', filterGroups);
 document.getElementById('globalSearch').addEventListener('input', filterGroups);
+
+// Run filter on load to apply the default selection
+document.addEventListener('DOMContentLoaded', filterGroups);
 
 // --- DELETE LOGIC ---
 function deleteSelected() {
@@ -378,7 +377,6 @@ function deleteSelected() {
 function exportResults(format) {
     let selected = document.querySelectorAll('.check-item:checked');
     
-    // If none selected, export all visible rows
     if (!selected.length) {
         selected = Array.from(document.querySelectorAll('.check-item')).filter(cb => cb.closest('tr').style.display !== 'none');
         if (!selected.length) { alert('No results to export based on current filters.'); return; }

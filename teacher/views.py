@@ -2839,7 +2839,9 @@ from django.shortcuts import get_object_or_404, render
 
 
 
+import re
 from collections import defaultdict
+from django.db.models import Q
 from django.db.models.functions import Lower
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib import messages
@@ -2891,13 +2893,34 @@ def teacher_course_results_view(request, course_id):
         )
     )
 
+    # --- AUTO-FILTER BY COURSE CLASS ---
+    # FIX: Safely convert course.course_name to a string to prevent TypeError
+    default_class = ""
+    
+    if course.course_name:
+        # If it's an object (like a ForeignKey), str() will get its string representation
+        course_name_str = str(course.course_name)
+        
+        # Look for patterns like JSS1, SSS2, SS3, etc.
+        match = re.search(r'(JSS\s*\d|SSS\s*\d|SS\s*\d)', course_name_str, re.IGNORECASE)
+        
+        if match:
+            default_class = match.group(1).replace(" ", "").upper()
+            
+            # Build a Q object to search both the Student's current class AND the Result's snapshot class
+            q_filter = Q(student__student_class__icontains=default_class)
+            if hasattr(Result, 'student_class'):
+                q_filter |= Q(student_class__icontains=default_class)
+                
+            # Apply the filter to only show results for that specific class
+            results = results.filter(q_filter)
+
     # --- Group Results & Extract Unique Classes ---
     groups = defaultdict(list)
-    unique_classes = set() # Tracks all classes for the dropdown
+    unique_classes = set()
 
     for r in results:
-        # Safe fallbacks for missing data
-        student_class = getattr(r.student, 'student_class', None) or getattr(r, 'student_class', 'N/A')
+        student_class = getattr(r, 'student_class', None) or getattr(r.student, 'student_class', 'N/A')
         unique_classes.add(student_class)
         
         session_name = r.session.name if r.session else "N/A"
@@ -2907,7 +2930,6 @@ def teacher_course_results_view(request, course_id):
         key = (student_class, session_name, term_name, exam_type_name)
         groups[key].append(r)
 
-    # Convert to a list of dictionaries for the template to loop over
     exam_groups = []
     for (cls, sess, term, exam_type), records in groups.items():
         exam_groups.append({
@@ -2921,9 +2943,61 @@ def teacher_course_results_view(request, course_id):
 
     return render(request, 'teacher/dashboard/teacher_results_detail.html', {
         'course': course,
-        'results': results,         # Passed for AI context
-        'exam_groups': exam_groups, # The grouped accordion data
-        'unique_classes': sorted(list(unique_classes)), # The dropdown options
+        'results': results,
+        'exam_groups': exam_groups,
+        'unique_classes': sorted(list(unique_classes)),
+        'default_class': default_class,
+    })
+
+
+    
+    # --- AUTO-FILTER BY COURSE CLASS ---
+    # Extracts "SS1" from "ICT SS1" to prevent other classes from showing
+    default_class = ""
+    match = re.search(r'(JSS\s*\d|SSS\s*\d|SS\s*\d)', course.course_name, re.IGNORECASE)
+    if match:
+        default_class = match.group(1).replace(" ", "").upper()
+        
+        # Build a Q object to search both the Student's current class AND the Result's snapshot class
+        q_filter = Q(student__student_class__icontains=default_class)
+        if hasattr(Result, 'student_class'):
+            q_filter |= Q(student_class__icontains=default_class)
+            
+        # Apply the filter
+        results = results.filter(q_filter)
+
+    # --- Group Results & Extract Unique Classes ---
+    groups = defaultdict(list)
+    unique_classes = set()
+
+    for r in results:
+        student_class = getattr(r, 'student_class', None) or getattr(r.student, 'student_class', 'N/A')
+        unique_classes.add(student_class)
+        
+        session_name = r.session.name if r.session else "N/A"
+        term_name = r.term.name if r.term else "N/A"
+        exam_type_name = r.exam_type.name if r.exam_type else "N/A"
+
+        key = (student_class, session_name, term_name, exam_type_name)
+        groups[key].append(r)
+
+    exam_groups = []
+    for (cls, sess, term, exam_type), records in groups.items():
+        exam_groups.append({
+            'student_class': cls,
+            'session': sess,
+            'term': term,
+            'exam_type': exam_type,
+            'results': records,
+            'count': len(records)
+        })
+
+    return render(request, 'teacher/dashboard/teacher_results_detail.html', {
+        'course': course,
+        'results': results,
+        'exam_groups': exam_groups,
+        'unique_classes': sorted(list(unique_classes)),
+        'default_class': default_class, # Pass the extracted class to the template
     })
 
     
