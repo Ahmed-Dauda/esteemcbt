@@ -431,6 +431,13 @@ def _drop_ghost_rows(dataset):
         new_dataset.append([row[h] for h in dataset.headers])
     return new_dataset
 
+def _load_dataset_from_filepath(file_path):
+    """Return a tablib Dataset or raise Exception."""
+    with open(file_path, 'rb') as fh:
+        dataset = tablib.Dataset()
+        dataset.load(fh.read(), format='xlsx')
+    return dataset
+
 @accountant_required
 def finance_record_import_view(request):
     user_school = request.user.school
@@ -455,41 +462,38 @@ def finance_record_import_view(request):
             request.session.pop('finance_import_stash', None)
             return render(request, 'finance/import_records.html', {
                 'form': UploadFileForm(),
-                'errors': [('Session expired',
-                            "The upload session expired. Please upload the file again.")],
+                'errors': [('Session expired', "The upload session expired. Please upload the file again.")],
             })
 
         try:
-            with open(file_path, 'rb') as fh:
-                dataset = tablib.Dataset()
-                dataset.load(fh.read(), format='xlsx')
+            dataset = _load_dataset_from_filepath(file_path)
+            dataset = _drop_ghost_rows(dataset)
         except Exception as e:
             return render(request, 'finance/import_records.html', {
                 'form': UploadFileForm(),
                 'errors': [('File error', str(e))],
             })
 
-        # ---- Strip empty/ghost rows ----
-        dataset = _drop_ghost_rows(dataset)
-
         resource = FinanceRecordResource()
-        result = resource.import_data(
-            dataset, dry_run=False, raise_errors=True, request=request,
-        )
-
-        created = sum(1 for r in result.rows if r.import_type == 'new')
-        updated = sum(1 for r in result.rows if r.import_type == 'update')
-
         try:
-            os.remove(file_path)
-        except OSError:
-            pass
-        request.session.pop('finance_import_stash', None)
+            result = resource.import_data(
+                dataset, dry_run=False, raise_errors=True, request=request,
+            )
+            created = sum(1 for r in result.rows if r.import_type == 'new')
+            updated = sum(1 for r in result.rows if r.import_type == 'update')
+        except Exception as e:
+            return render(request, 'finance/import_records.html', {
+                'form': UploadFileForm(),
+                'errors': [('Import Error', str(e))],
+            })
+        finally:
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+            request.session.pop('finance_import_stash', None)
 
-        messages.success(
-            request,
-            f"Import complete — {created} created, {updated} updated."
-        )
+        messages.success(request, f"Import complete — {created} created, {updated} updated.")
         return render(request, 'finance/import_records.html', {
             'form': UploadFileForm(),
             'imported_count': created + updated,
@@ -523,22 +527,17 @@ def finance_record_import_view(request):
             'name': upload.name,
         }
 
-        # ---- Parse ----
         try:
-            with open(stashed_path, 'rb') as fh:
-                dataset = tablib.Dataset()
-                dataset.load(fh.read(), format='xlsx')
+            dataset = _load_dataset_from_filepath(stashed_path)
+            dataset = _drop_ghost_rows(dataset)
         except Exception as e:
             return render(request, 'finance/import_records.html', {
                 'form': form,
                 'errors': [('File error', str(e))],
             })
 
-        # ---- Strip empty/ghost rows ----
-        dataset = _drop_ghost_rows(dataset)
-
         # ================================================================
-        # 1. Run Dry-Run FIRST so we know which rows are new/updates
+        # 1. Run Dry-Run FIRST
         # ================================================================
         resource = FinanceRecordResource()
         result = resource.import_data(
@@ -561,11 +560,18 @@ def finance_record_import_view(request):
 
         def get_val(row, possible_keys):
             for k in possible_keys:
-                if k in row and row[k] not in (None, ''):
-                    return row[k]
+                # Check exact match
+                if k in row:
+                    val = row[k]
+                    if val is not None and not math.isnan(val) if isinstance(val, float) else True:
+                        if str(val).strip() != '' and str(val).lower() not in ('nan', 'none', 'null'):
+                            return val
+                # Check case-insensitive match
                 for rk, rv in row.items():
                     if str(rk).strip().lower().replace(' ', '_') == k:
-                        return rv
+                        if rv is not None and not math.isnan(rv) if isinstance(rv, float) else True:
+                            if str(rv).strip() != '' and str(rv).lower() not in ('nan', 'none', 'null'):
+                                return rv
             return ''
 
         # Take the first 10 rows and pair them with the dry-run results
@@ -575,12 +581,12 @@ def finance_record_import_view(request):
                 
             row_dict = dataset.dict[i]
             
-            # Force exact matching for keys
             raw_date = get_val(row_dict, ['week_start', 'week'])
             raw_deposit = get_val(row_dict, ['initial_total_deposit', 'deposit', 'new_deposit'])
             raw_user = get_val(row_dict, ['username', 'student', 'student_name'])
             raw_class = get_val(row_dict, ['student_class', 'class'])
 
+            # Date formatting
             formatted_date = raw_date
             if raw_date:
                 try:
@@ -592,15 +598,16 @@ def finance_record_import_view(request):
 
             # --- BULLETPROOF "0" FIX ---
             formatted_deposit = '0'
-            if raw_deposit is not None:
-                val_str = str(raw_deposit).strip().lower()
-                if val_str not in ('', 'none', 'nan', 'null'):
-                    try:
-                        parsed_d = decimal_widget.clean(raw_deposit)
-                        if parsed_d is not None:
-                            formatted_deposit = parsed_d
-                    except Exception:
-                        formatted_deposit = raw_deposit
+            if raw_deposit:
+                try:
+                    parsed_d = decimal_widget.clean(raw_deposit)
+                    if parsed_d is not None:
+                        # Format nicely with commas for the preview table
+                        formatted_deposit = f"{parsed_d:,.2f}".rstrip('0').rstrip('.') if parsed_d % 1 != 0 else f"{parsed_d:,.0f}"
+                    else:
+                        formatted_deposit = '0'
+                except Exception:
+                    formatted_deposit = '0'
             # ---------------------------
 
             preview_rows.append({
@@ -614,8 +621,6 @@ def finance_record_import_view(request):
         # ---- Counts ----
         created_count = sum(1 for r in result.rows if r.import_type == 'new')
         updated_count = sum(1 for r in result.rows if r.import_type == 'update')
-        
-        # Optional: Check if there are rows with 'skip' (unchanged)
         skipped_count = sum(1 for r in result.rows if r.import_type == 'skip')
 
         # ---- Cross-school sn check ----
@@ -656,7 +661,7 @@ def finance_record_import_view(request):
             'preview_ready': True,
             'preview_new_rows': created_count,
             'preview_update_rows': updated_count,
-            'preview_skipped_rows': skipped_count, # Passed just in case you want it
+            'preview_skipped_rows': skipped_count,
             'preview_new_users': new_usernames,
             'preview_cross_school': cross_school,
             'preview_global_conflicts': global_conflicts,
@@ -670,9 +675,9 @@ def finance_record_import_view(request):
     # ================================================================
     _stale_cleanup()
     request.session.pop('finance_import_stash', None)
-    return render(request, 'finance/import_records.html',
-                  {'form': UploadFileForm()})
-                  
+    return render(request, 'finance/import_records.html', {'form': UploadFileForm()})
+
+
 
 def _load_dataset_from_upload(request, form):
     """Return a tablib Dataset or an error string."""
