@@ -575,6 +575,7 @@ def finance_record_import_view(request):
                 
             row_dict = dataset.dict[i]
             
+            # Force exact matching for keys
             raw_date = get_val(row_dict, ['week_start', 'week'])
             raw_deposit = get_val(row_dict, ['initial_total_deposit', 'deposit', 'new_deposit'])
             raw_user = get_val(row_dict, ['username', 'student', 'student_name'])
@@ -589,15 +590,18 @@ def finance_record_import_view(request):
                 except Exception:
                     pass 
 
-            # --- FIX FOR THE "None" DEPOSITS ---
+            # --- BULLETPROOF "0" FIX ---
             formatted_deposit = '0'
-            if raw_deposit is not None and str(raw_deposit).strip() != '':
-                try:
-                    parsed_d = decimal_widget.clean(raw_deposit)
-                    if parsed_d is not None:
-                        formatted_deposit = parsed_d
-                except Exception:
-                    formatted_deposit = raw_deposit
+            if raw_deposit is not None:
+                val_str = str(raw_deposit).strip().lower()
+                if val_str not in ('', 'none', 'nan', 'null'):
+                    try:
+                        parsed_d = decimal_widget.clean(raw_deposit)
+                        if parsed_d is not None:
+                            formatted_deposit = parsed_d
+                    except Exception:
+                        formatted_deposit = raw_deposit
+            # ---------------------------
 
             preview_rows.append({
                 'username': raw_user,

@@ -127,39 +127,86 @@ class ScopedAutoCreateUserWidget(ForeignKeyWidget):
         return new_user
 
 
+
 class FlexibleDateWidget(DateWidget):
+    """
+    Ultimate date parser. Accepts Excel serials, 2-digit years, 4-digit years, 
+    text months, commas, slashes, dashes, dots, and appended times.
+    """
     FORMATS = (
-        '%Y-%m-%d', '%Y/%d/%m', '%Y/%m/%d', '%m/%d/%Y', '%m-%d-%Y', 
-        '%d/%m/%Y', '%d-%m-%Y', '%d.%m.%Y', '%d/%m/%y', '%d-%m-%y',
-        '%d %b %Y', '%d %B %Y', '%d-%b-%Y', '%d-%B-%Y', '%d/%b/%Y'
+        # ISO formats (Year first)
+        '%Y-%m-%d', '%Y/%m/%d', '%Y.%m.%d',
+        
+        # User's custom format (Year/Day/Month)
+        '%Y/%d/%m', '%Y-%d-%m',
+        
+        # US formats (Month first)
+        '%m/%d/%Y', '%m-%d-%Y', '%m.%d.%Y',
+        '%m/%d/%y', '%m-%d-%y',
+        
+        # UK/EU formats (Day first)
+        '%d/%m/%Y', '%d-%m-%Y', '%d.%m.%Y',
+        '%d/%m/%y', '%d-%m-%y', '%d.%m.%y',
+        
+        # Text Month formats (Day first)
+        '%d %b %Y', '%d %B %Y', 
+        '%d-%b-%Y', '%d-%B-%Y', 
+        '%d/%b/%Y', '%d/%B/%Y',
+        '%d %b %y', '%d %B %y', 
+        '%d-%b-%y', '%d-%B-%y',
+        
+        # Text Month formats (Month first)
+        '%b %d %Y', '%B %d %Y',
+        '%b %d %y', '%B %d %y',
+        '%b-%d-%Y', '%B-%d-%Y',
     )
     
     def clean(self, value, row=None, **kwargs):
-        if value in (None, ''):
+        if value in (None, '', 'None', 'null', 'nan'):
             return None
         if isinstance(value, _dt):
             return value.date()
         if isinstance(value, _date):
             return value
 
+        # 1. Handle Excel Serial Numbers (e.g., 46335 or "46335.0")
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             serial = value
         else:
             text0 = str(value).replace('\xa0', ' ').strip()
             serial = float(text0) if re.fullmatch(r'\d{5}(\.0+)?', text0) else None
+            
         if serial is not None and 30000 < serial < 80000:
             return (_dt(1899, 12, 30) + timedelta(days=int(serial))).date()
 
+        # 2. Clean the string
         text = str(value).replace('\xa0', ' ').strip()
-        m = re.match(r'^(\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}|\d{1,2}[ \-/][A-Za-z]{3,9}[ \-/]\d{4})', text)
+        
+        # Remove appended times (e.g., "11-Sep-26 00:00:00" -> "11-Sep-26")
+        if ' ' in text and ':' in text:
+            text = text.split(' ')[0]
+            
+        # Replace commas with spaces (e.g., "11 Sep, 2026" -> "11 Sep 2026")
+        text = text.replace(',', ' ')
+        
+        # Collapse multiple spaces into one
+        text = ' '.join(text.split())
+
+        # 3. Extract just the date part using regex (accept 2- or 4-digit years)
+        m = re.match(
+            r'^(\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}'
+            r'|\d{1,2}[ \-/][A-Za-z]{3,9}[ \-/]\d{2,4})', text)
         if m:
             text = m.group(1)
+
+        # 4. Try all formats
         for fmt in self.FORMATS:
             try:
                 return _dt.strptime(text, fmt).date()
             except ValueError:
                 continue
-        raise ValueError(f"Cannot read the date {value!r}. Use 9-Nov-2026, 09/11/2026 or 2026-11-09.")
+                
+        raise ValueError(f"Cannot read the date {value!r}. Use 11-Sep-26, 2026-09-11, or 11/09/2026.")
 
 
 # ------------------------------------------------------------------
@@ -172,20 +219,25 @@ def _col(dataset, *names):
     return None
 
 def normalize_week_column(values):
+    """Return the week_start column as 'YYYY-MM-DD' strings, or raise ValueError."""
     first_gt12 = second_gt12 = False
     for v in values:
         if isinstance(v, str):
+            # Updated regex to catch 2-digit and 4-digit years
             m = re.match(r'^\s*(\d{1,2})[/\-.](\d{1,2})[/\-.]\d{2,4}', v)
             if m:
                 first_gt12 |= int(m.group(1)) > 12
                 second_gt12 |= int(m.group(2)) > 12
+                
     if first_gt12 and second_gt12:
-        raise ValueError("The week_start column mixes day-first and month-first dates.")
+        raise ValueError("The week_start column mixes day-first and month-first dates. "
+                         "Use one format, for example 2026-11-25.")
 
     widget, out, problems = FlexibleDateWidget(), [], []
     today = _date.today()
-    for i, v in enumerate(values, start=2):
-        if v in (None, ''):
+    
+    for i, v in enumerate(values, start=2): 
+        if v in (None, '', 'None'):
             out.append(''); continue
         try:
             if second_gt12 and isinstance(v, str):
@@ -197,7 +249,8 @@ def normalize_week_column(values):
         if abs((d - today).days) > MAX_DATE_DRIFT_DAYS:
             problems.append(f"Row {i}: {d:%d %b %Y} is more than {MAX_DATE_DRIFT_DAYS} days from today.")
             continue
-        # --- THIS IS THE LINE THAT FORCES THE FORMAT ---
+            
+        # --- Force the output to be perfectly unambiguous YYYY-MM-DD ---
         out.append(d.strftime('%Y-%m-%d')) 
         
     if problems:
@@ -219,7 +272,7 @@ def rebuild_chain(student_id, session_id):
             current_balance=bal, status='exhausted' if bal <= 0 else 'remaining')
         running = bal
 
-
+        
 # ------------------------------------------------------------------
 # Resource
 # ------------------------------------------------------------------
