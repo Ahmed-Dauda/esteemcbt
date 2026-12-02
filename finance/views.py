@@ -570,7 +570,6 @@ def finance_record_import_view(request):
 
         # Take the first 10 rows and pair them with the dry-run results
         for i, row_result in enumerate(result.rows[:10]):
-            # Ensure we don't go out of bounds
             if i >= len(dataset.dict):
                 break
                 
@@ -590,21 +589,22 @@ def finance_record_import_view(request):
                 except Exception:
                     pass 
 
-            formatted_deposit = raw_deposit
-            if raw_deposit:
+            # --- FIX FOR THE "None" DEPOSITS ---
+            formatted_deposit = '0'
+            if raw_deposit is not None and str(raw_deposit).strip() != '':
                 try:
                     parsed_d = decimal_widget.clean(raw_deposit)
                     if parsed_d is not None:
                         formatted_deposit = parsed_d
                 except Exception:
-                    pass
+                    formatted_deposit = raw_deposit
 
             preview_rows.append({
                 'username': raw_user,
                 'week_start': formatted_date,
                 'deposit': formatted_deposit,
                 'class': raw_class,
-                'import_type': row_result.import_type, # 'new', 'update', or 'skip'
+                'import_type': row_result.import_type,
             })
 
         # ---- Counts ----
@@ -668,7 +668,7 @@ def finance_record_import_view(request):
     request.session.pop('finance_import_stash', None)
     return render(request, 'finance/import_records.html',
                   {'form': UploadFileForm()})
-
+                  
 
 def _load_dataset_from_upload(request, form):
     """Return a tablib Dataset or an error string."""
