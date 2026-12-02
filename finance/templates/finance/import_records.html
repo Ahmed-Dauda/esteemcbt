@@ -21,7 +21,7 @@
             border: 1px solid #28a745;
             border-radius: 8px;
             box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
-            width: 850px; /* Slightly wider to fit the preview table */
+            width: 900px;
             max-width: 100%;
             padding: 20px;
         }
@@ -54,8 +54,6 @@
         .btn-success:hover { background-color: rgb(56, 96, 200); }
         .btn-ghost { background-color: #e9ecef; color: #333; }
         .btn-ghost:hover { background-color: #dee2e6; }
-        .btn-danger { background-color: #dc3545; }
-        .btn-danger:hover { background-color: #c82333; }
         .btn .icon { margin-right: 8px; }
 
         .alert {
@@ -82,7 +80,7 @@
 
         .preview-grid {
             display: grid;
-            grid-template-columns: 1fr 1fr;
+            grid-template-columns: 1fr 1fr 1fr; /* 3 Columns now */
             gap: 12px;
             margin: 12px 0;
         }
@@ -106,8 +104,9 @@
         }
         .stat-new .number    { color: #0c5460; }
         .stat-update .number { color: #856404; }
+        .stat-skip .number   { color: #6c757d; }
 
-        /* NEW STYLES FOR PREVIEW TABLE */
+        /* PREVIEW TABLE STYLES */
         .preview-table-container {
             margin-top: 20px;
             border: 1px solid #dee2e6;
@@ -143,6 +142,32 @@
             font-weight: bold;
             color: #0c5460;
         }
+        
+        /* STATUS BADGES */
+        .badge-new {
+            background: #d4edda; 
+            color: #155724; 
+            padding: 3px 8px; 
+            border-radius: 12px; 
+            font-size: 0.75rem; 
+            font-weight: bold;
+        }
+        .badge-update {
+            background: #fff3cd; 
+            color: #856404; 
+            padding: 3px 8px; 
+            border-radius: 12px; 
+            font-size: 0.75rem; 
+            font-weight: bold;
+        }
+        .badge-skip {
+            background: #e2e3e5; 
+            color: #383d41; 
+            padding: 3px 8px; 
+            border-radius: 12px; 
+            font-size: 0.75rem; 
+            font-weight: bold;
+        }
     </style>
 </head>
 <body>
@@ -166,7 +191,7 @@
         {% if imported_count %}
             <div class="alert alert-success">
                 <strong>Import complete.</strong>
-                <div class="preview-grid" style="margin-top:12px;">
+                <div class="preview-grid" style="margin-top:12px; grid-template-columns: 1fr 1fr;">
                     <div class="preview-stat stat-new">
                         <span class="number">{{ created_count|default:0 }}</span>
                         <span class="label">Created</span>
@@ -198,11 +223,15 @@
                     </div>
                     <div class="preview-stat stat-update">
                         <span class="number">{{ preview_update_rows }}</span>
-                        <span class="label">Updates (by sn)</span>
+                        <span class="label">Updates</span>
+                    </div>
+                    <div class="preview-stat stat-skip">
+                        <span class="number">{{ preview_skipped_rows|default:0 }}</span>
+                        <span class="label">Unchanged</span>
                     </div>
                 </div>
 
-                {# --- NEW DATA PREVIEW TABLE --- #}
+                {# --- DATA PREVIEW TABLE WITH STATUS --- #}
                 {% if preview_rows %}
                 <div class="preview-table-container">
                     <div class="preview-table-header">
@@ -211,6 +240,7 @@
                     <table class="preview-table">
                         <thead>
                             <tr>
+                                <th>Status</th>
                                 <th>Student Username</th>
                                 <th>Class</th>
                                 <th>Week Start (Date)</th>
@@ -220,6 +250,15 @@
                         <tbody>
                             {% for row in preview_rows %}
                             <tr>
+                                <td>
+                                    {% if row.import_type == 'update' %}
+                                        <span class="badge-update">UPDATE</span>
+                                    {% elif row.import_type == 'skip' %}
+                                        <span class="badge-skip">UNCHANGED</span>
+                                    {% else %}
+                                        <span class="badge-new">NEW</span>
+                                    {% endif %}
+                                </td>
                                 <td>{{ row.username }}</td>
                                 <td>{{ row.class }}</td>
                                 <td class="date-cell">{{ row.week_start }}</td>

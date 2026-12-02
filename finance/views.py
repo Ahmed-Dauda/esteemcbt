@@ -415,6 +415,22 @@ IMPORT_TTL = timedelta(minutes=30)
 # Use the OS-specific temp directory (works on Windows, Mac, and Linux)
 IMPORT_TMP_DIR = tempfile.gettempdir() 
 
+def _stale_cleanup():
+    """Optional: Clean up old temp files in IMPORT_TMP_DIR"""
+    pass
+
+def _drop_ghost_rows(dataset):
+    """Removes rows that are completely empty."""
+    clean_rows = []
+    for row in dataset.dict:
+        if any(str(v).strip() for v in row.values() if v is not None):
+            clean_rows.append(row)
+    new_dataset = tablib.Dataset()
+    new_dataset.headers = dataset.headers
+    for row in clean_rows:
+        new_dataset.append([row[h] for h in dataset.headers])
+    return new_dataset
+
 @accountant_required
 def finance_record_import_view(request):
     user_school = request.user.school
@@ -522,25 +538,44 @@ def finance_record_import_view(request):
         dataset = _drop_ghost_rows(dataset)
 
         # ================================================================
-        # NEW: Build preview rows for the template
+        # 1. Run Dry-Run FIRST so we know which rows are new/updates
+        # ================================================================
+        resource = FinanceRecordResource()
+        result = resource.import_data(
+            dataset, dry_run=True, raise_errors=False, request=request,
+        )
+
+        if result.has_errors() or result.has_validation_errors():
+            return render(request, 'finance/import_records.html', {
+                'form': form,
+                'errors': result.row_errors(),
+                'validation_errors': result.invalid_rows,
+            })
+
+        # ================================================================
+        # 2. Build preview rows using the dry-run results
         # ================================================================
         preview_rows = []
         date_widget = FlexibleDateWidget()
         decimal_widget = CustomDecimalWidget()
 
-        # Helper to safely extract values regardless of header casing/spaces
         def get_val(row, possible_keys):
             for k in possible_keys:
                 if k in row and row[k] not in (None, ''):
                     return row[k]
-                # Fallback for case-insensitive matching
                 for rk, rv in row.items():
                     if str(rk).strip().lower().replace(' ', '_') == k:
                         return rv
             return ''
 
-        # Take the first 10 rows
-        for row_dict in dataset.dict[:10]:
+        # Take the first 10 rows and pair them with the dry-run results
+        for i, row_result in enumerate(result.rows[:10]):
+            # Ensure we don't go out of bounds
+            if i >= len(dataset.dict):
+                break
+                
+            row_dict = dataset.dict[i]
+            
             raw_date = get_val(row_dict, ['week_start', 'week'])
             raw_deposit = get_val(row_dict, ['initial_total_deposit', 'deposit', 'new_deposit'])
             raw_user = get_val(row_dict, ['username', 'student', 'student_name'])
@@ -553,7 +588,7 @@ def finance_record_import_view(request):
                     if parsed_d:
                         formatted_date = parsed_d.strftime('%d %b %Y')
                 except Exception:
-                    pass # Keep raw if parsing fails
+                    pass 
 
             formatted_deposit = raw_deposit
             if raw_deposit:
@@ -569,25 +604,15 @@ def finance_record_import_view(request):
                 'week_start': formatted_date,
                 'deposit': formatted_deposit,
                 'class': raw_class,
-            })
-        # ================================================================
-
-        # ---- Dry-run ----
-        resource = FinanceRecordResource()
-        result = resource.import_data(
-            dataset, dry_run=True, raise_errors=False, request=request,
-        )
-
-        if result.has_errors() or result.has_validation_errors():
-            return render(request, 'finance/import_records.html', {
-                'form': form,
-                'errors': result.row_errors(),
-                'validation_errors': result.invalid_rows,
+                'import_type': row_result.import_type, # 'new', 'update', or 'skip'
             })
 
         # ---- Counts ----
         created_count = sum(1 for r in result.rows if r.import_type == 'new')
         updated_count = sum(1 for r in result.rows if r.import_type == 'update')
+        
+        # Optional: Check if there are rows with 'skip' (unchanged)
+        skipped_count = sum(1 for r in result.rows if r.import_type == 'skip')
 
         # ---- Cross-school sn check ----
         cross_school = []
@@ -627,12 +652,13 @@ def finance_record_import_view(request):
             'preview_ready': True,
             'preview_new_rows': created_count,
             'preview_update_rows': updated_count,
+            'preview_skipped_rows': skipped_count, # Passed just in case you want it
             'preview_new_users': new_usernames,
             'preview_cross_school': cross_school,
             'preview_global_conflicts': global_conflicts,
             'can_import': not cross_school and not global_conflicts,
             'preview_filename': upload.name,
-            'preview_rows': preview_rows, # <--- NEW: Passed to template
+            'preview_rows': preview_rows,
         })
 
     # ================================================================
@@ -642,7 +668,6 @@ def finance_record_import_view(request):
     request.session.pop('finance_import_stash', None)
     return render(request, 'finance/import_records.html',
                   {'form': UploadFileForm()})
-
 
 
 def _load_dataset_from_upload(request, form):
