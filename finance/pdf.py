@@ -172,7 +172,7 @@ def build_family_statement_pdf(
         story.append(Spacer(1, 12))
 
         # ---- Ledger table ----
-        header = ["Week", "BBF", "Deposit", "Cum. Dep.",
+        header = ["Week", "BBF", "Deposit", "Available",
                   "Shop", "Caps", "Haircut", "Others",
                   "Total Exp", "Balance", "Status"]
         data = [header]
@@ -291,7 +291,7 @@ def build_student_statement_pdf(
 
     # ---------- Ledger table ----------
     header = [
-        "Week", "BBF", "Deposit", "Cum. Dep.",
+        "Week", "BBF", "Deposit", "Available",
         "Shop", "Caps", "Haircut", "Others",
         "Total Exp", "Balance", "Status",
     ]
@@ -532,7 +532,6 @@ def build_deposit_receipt_pdf(
     return buf
 
 
-
 def build_class_statements_pdf(
     *,
     school_name,
@@ -542,69 +541,217 @@ def build_class_statements_pdf(
     students_data,   # list of dicts: {student_name, student_class, admission_no, records}
 ):
     """
-    One PDF for a whole class:
-      - Cover page: summary of every student + class total (roll-call sheet)
-      - One page per student: standalone statement that prints cleanly on its own
-    """
-    from reportlab.platypus import PageBreak
-    from datetime import date as _date
+    One landscape A4 PDF for a whole class, designed to print cleanly
+    (including on black-and-white printers):
+      - Cover page: class summary (one row per student + class total)
+      - One page per student: summary strip, then the weekly ledger
 
-    buf = BytesIO()
-    doc = SimpleDocTemplate(
-        buf, pagesize=A4,
-        leftMargin=1.5 * cm, rightMargin=1.5 * cm,
-        topMargin=1.5 * cm,  bottomMargin=1.5 * cm,
-        title=f"Class Statement - {class_name}",
+    Design: white background, thin rules, light-grey table headers and one
+    accent colour (BRAND) used only for rules and headings. Uses very little ink.
+
+    Relies on BRAND (a reportlab colour) already defined in your module.
+    """
+    from datetime import date as _date
+    from io import BytesIO
+    from xml.sax.saxutils import escape
+
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_LEFT, TA_RIGHT, TA_CENTER
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import cm
+    from reportlab.platypus import (
+        PageBreak, Paragraph, SimpleDocTemplate,
+        Spacer, Table, TableStyle,
     )
 
-    styles = getSampleStyleSheet()
-    h_title = ParagraphStyle('c_title', parent=styles['Title'],
-                             textColor=BRAND, fontSize=18, spaceAfter=6)
-    h_sub   = ParagraphStyle('c_sub',   parent=styles['Normal'],
-                             fontSize=11, textColor=colors.HexColor('#555'))
-    h_meta  = ParagraphStyle('c_meta',  parent=styles['Normal'],
-                             fontSize=10, leading=14)
-    h_head  = ParagraphStyle('c_head',  parent=styles['Heading2'],
-                             textColor=BRAND, fontSize=13, spaceAfter=6)
-    h_foot  = ParagraphStyle('c_foot',  parent=styles['Normal'],
-                             fontSize=8, textColor=colors.HexColor('#888'),
-                             alignment=1)
-    h_note  = ParagraphStyle('c_note',  parent=styles['Normal'],
-                             fontSize=10, textColor=colors.HexColor('#888'),
-                             alignment=1)
+    # ------------------------------------------------------------
+    # Page geometry & palette
+    # ------------------------------------------------------------
+    PAGE_W_FULL, _ = landscape(A4)
+    MARGIN = 1.5 * cm
+    W = PAGE_W_FULL - 2 * MARGIN            # usable width (26.7 cm)
 
+    INK     = colors.HexColor('#111827')
+    MUTED   = colors.HexColor('#6b7280')
+    RULE    = colors.HexColor('#d1d5db')
+    HEAD_BG = colors.HexColor('#eef1f6')    # light grey-blue for table headers
+    TINT    = colors.HexColor('#f6f7fa')    # very light fill for key figures
+    GOOD    = colors.HexColor('#166534')
+    BAD     = colors.HexColor('#b91c1c')
+
+    def money(v):
+        return f"{float(v or 0):,.2f}"
+
+    def esc(v, default="—"):
+        s = str(v).strip() if v not in (None, "") else ""
+        return escape(s or default)
+
+    # ------------------------------------------------------------
+    # Styles
+    # ------------------------------------------------------------
+    base = getSampleStyleSheet()['Normal']
+
+    def P(name, **kw):
+        kw.setdefault('fontName', 'Helvetica')
+        return ParagraphStyle(name, parent=base, **kw)
+
+    s_school   = P('school', fontName='Helvetica-Bold', fontSize=17, leading=21,
+                   textColor=INK)
+    s_doctitle = P('doctitle', fontName='Helvetica-Bold', fontSize=11, leading=14,
+                   textColor=BRAND, alignment=TA_RIGHT)
+    s_label    = P('lbl', fontName='Helvetica-Bold', fontSize=7, leading=9,
+                   textColor=MUTED)
+    s_value    = P('val', fontName='Helvetica-Bold', fontSize=10.5, leading=13,
+                   textColor=INK)
+    s_head     = P('hd', fontName='Helvetica-Bold', fontSize=11.5, leading=15,
+                   textColor=BRAND, leftIndent=-6)   # -6 offsets the frame padding so it lines up with the tables
+    s_cell     = P('cell', fontSize=9.5, leading=12, textColor=INK,
+                   alignment=TA_LEFT)
+    s_card_l   = P('c_l', fontName='Helvetica-Bold', fontSize=7.5, leading=10,
+                   textColor=MUTED)
+    s_card_v   = P('c_v', fontName='Helvetica-Bold', fontSize=13, leading=17,
+                   textColor=INK)
+    s_note     = P('note', fontSize=10.5, leading=15, textColor=MUTED,
+                   alignment=TA_CENTER)
+
+    # ------------------------------------------------------------
+    # Reusable blocks
+    # ------------------------------------------------------------
+    def header(title):
+        """School name on the left, document title on the right, accent rule below."""
+        t = Table(
+            [[Paragraph(esc(school_name, "School"), s_school),
+              Paragraph(esc(title).upper(), s_doctitle)]],
+            colWidths=[W * 0.65, W * 0.35],
+        )
+        t.setStyle(TableStyle([
+            ('VALIGN', (0, 0), (-1, -1), 'BOTTOM'),
+            ('LEFTPADDING',  (0, 0), (-1, -1), 0),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+            ('TOPPADDING',    (0, 0), (-1, -1), 0),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 7),
+            ('LINEBELOW', (0, 0), (-1, -1), 1.6, BRAND),
+        ]))
+        return t
+
+    def info_strip(pairs, widths):
+        """pairs: [(label, value), ...] shown as small label over bold value."""
+        t = Table(
+            [[Paragraph(l.upper(), s_label) for l, _ in pairs],
+             [Paragraph(esc(v), s_value) for _, v in pairs]],
+            colWidths=widths,
+        )
+        t.setStyle(TableStyle([
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('LEFTPADDING',  (0, 0), (-1, -1), 0),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+            ('TOPPADDING',    (0, 0), (-1, 0), 0),
+            ('BOTTOMPADDING', (0, 0), (-1, 0), 2),
+            ('TOPPADDING',    (0, 1), (-1, 1), 0),
+            ('BOTTOMPADDING', (0, 1), (-1, 1), 8),
+            ('LINEBELOW', (0, 1), (-1, 1), 0.5, RULE),
+        ]))
+        return t
+
+    def summary_cards(opening, deposits, expenses, closing):
+        def card(label, value):
+            return [Paragraph(label.upper(), s_card_l),
+                    Paragraph(f"NGN {money(value)}", s_card_v)]
+        t = Table(
+            [[card("Opening balance", opening),
+              card("Total deposits", deposits),
+              card("Total expenses", expenses),
+              card("Closing balance", closing)]],
+            colWidths=[W / 4.0] * 4,
+        )
+        t.setStyle(TableStyle([
+            ('BOX',       (0, 0), (-1, -1), 0.6, RULE),
+            ('LINEAFTER', (0, 0), (2, 0), 0.6, RULE),
+            ('BACKGROUND', (3, 0), (3, 0), TINT),          # highlight closing balance
+            ('LINEABOVE', (3, 0), (3, 0), 1.6, BRAND),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('LEFTPADDING',  (0, 0), (-1, -1), 12),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+            ('TOPPADDING',    (0, 0), (-1, -1), 8),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+        ]))
+        return t
+
+    def base_table_style(n_cols):
+        """Shared look for the summary and ledger tables."""
+        return [
+            # header: light fill, dark bold text, accent line underneath
+            ('BACKGROUND', (0, 0), (-1, 0), HEAD_BG),
+            ('TEXTCOLOR',  (0, 0), (-1, 0), INK),
+            ('FONTNAME',   (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTSIZE',   (0, 0), (-1, 0), 8.5),
+            ('LINEBELOW',  (0, 0), (-1, 0), 1.0, BRAND),
+            # body
+            ('FONTNAME',   (0, 1), (-1, -2), 'Helvetica'),
+            ('FONTSIZE',   (0, 1), (-1, -1), 9.5),
+            ('TEXTCOLOR',  (0, 1), (-1, -1), INK),
+            ('LINEBELOW',  (0, 1), (-1, -2), 0.4, RULE),
+            ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
+            # total row
+            ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
+            ('LINEABOVE',  (0, -1), (-1, -1), 1.0, INK),
+            ('LINEBELOW',  (0, -1), (-1, -1), 1.0, INK),
+            ('BACKGROUND', (0, -1), (-1, -1), TINT),
+        ]
+
+    def draw_page(canvas, doc):
+        canvas.saveState()
+        pw, _ph = landscape(A4)
+        canvas.setStrokeColor(RULE)
+        canvas.setLineWidth(0.5)
+        canvas.line(MARGIN, 1.25 * cm, pw - MARGIN, 1.25 * cm)
+        canvas.setFont('Helvetica', 8)
+        canvas.setFillColor(MUTED)
+        canvas.drawString(
+            MARGIN, 0.75 * cm,
+            f"{school_name or 'School'}  |  {class_name}  |  "
+            f"{session_name}  |  {term_name}",
+        )
+        canvas.drawRightString(
+            pw - MARGIN, 0.75 * cm,
+            f"Printed {_date.today().strftime('%d %b %Y')}  |  Page {doc.page}",
+        )
+        canvas.restoreState()
+
+    # ------------------------------------------------------------
+    # Document
+    # ------------------------------------------------------------
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=landscape(A4),
+        leftMargin=MARGIN, rightMargin=MARGIN,
+        topMargin=1.2 * cm, bottomMargin=1.8 * cm,
+        title=f"Class Statement - {class_name}",
+        author=school_name or "School",
+    )
     story = []
 
     # ============================================================
-    # COVER PAGE — class roll-call summary
+    # COVER PAGE — class summary
     # ============================================================
-    story.append(Paragraph(school_name or "School", h_title))
-    story.append(Paragraph("Class Account Statements", h_sub))
+    story.append(header("Class Account Statements"))
+    story.append(Spacer(1, 12))
+    story.append(info_strip(
+        [("Class", class_name), ("Session", session_name),
+         ("Term", term_name), ("Students", len(students_data))],
+        [W * 0.25] * 4,
+    ))
     story.append(Spacer(1, 14))
+    story.append(Paragraph("Class Summary", s_head))
+    story.append(Spacer(1, 6))
 
-    meta = [
-        [Paragraph("<b>Class:</b>",    h_meta), Paragraph(class_name or "—",   h_meta)],
-        [Paragraph("<b>Session:</b>",  h_meta), Paragraph(session_name or "—", h_meta)],
-        [Paragraph("<b>Term:</b>",     h_meta), Paragraph(term_name or "—",    h_meta)],
-        [Paragraph("<b>Students:</b>", h_meta), Paragraph(str(len(students_data)), h_meta)],
-    ]
-    meta_tbl = Table(meta, colWidths=[3 * cm, 8 * cm])
-    meta_tbl.setStyle(TableStyle([
-        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-    ]))
-    story.append(meta_tbl)
-    story.append(Spacer(1, 20))
-
-    story.append(Paragraph("Class Summary", h_head))
-
-    sum_data = [["Student", "Class", "Adm. No",
+    sum_data = [["S/N", "Student", "Class", "Adm. No",
                  "Opening", "Deposits", "Expenses", "Closing"]]
-    grand_open = grand_dep = grand_exp = grand_close = 0.0
+    g_open = g_dep = g_exp = g_close = 0.0
 
-    for entry in students_data:
+    for n, entry in enumerate(students_data, start=1):
         recs = entry.get('records') or []
-
         if recs:
             opening  = float(recs[0].balance_brought_forward or 0)
             closing  = float(recs[-1].current_balance or 0)
@@ -613,190 +760,136 @@ def build_class_statements_pdf(
         else:
             opening = closing = deposits = expenses = 0.0
 
-        grand_open  += opening
-        grand_dep   += deposits
-        grand_exp   += expenses
-        grand_close += closing
+        g_open += opening; g_dep += deposits
+        g_exp += expenses; g_close += closing
 
         sum_data.append([
-            entry.get('student_name', '—'),
-            entry.get('student_class', '—'),
-            entry.get('admission_no', '—'),
-            f"{opening:,.1f}",
-            f"{deposits:,.1f}",
-            f"{expenses:,.1f}",
-            f"{closing:,.1f}",
+            str(n),
+            Paragraph(esc(entry.get('student_name')), s_cell),
+            Paragraph(esc(entry.get('student_class')), s_cell),
+            Paragraph(esc(entry.get('admission_no')), s_cell),
+            money(opening), money(deposits), money(expenses), money(closing),
         ])
 
-    sum_data.append([
-        "CLASS TOTAL", "", "",
-        f"{grand_open:,.1f}",
-        f"{grand_dep:,.1f}",
-        f"{grand_exp:,.1f}",
-        f"{grand_close:,.1f}",
-    ])
+    sum_data.append(["CLASS TOTAL", "", "", "",
+                     money(g_open), money(g_dep), money(g_exp), money(g_close)])
 
     sum_tbl = Table(
-        sum_data,
-        colWidths=[4.5 * cm, 3 * cm, 2 * cm, 2.3 * cm, 2.3 * cm, 2.3 * cm, 2.3 * cm],
+        sum_data, repeatRows=1,
+        colWidths=[1.4*cm, 8.0*cm, 3.0*cm, 3.3*cm,
+                   2.75*cm, 2.75*cm, 2.75*cm, 2.75*cm],
     )
     sum_tbl.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), BRAND),
-        ('TEXTCOLOR',  (0, 0), (-1, 0), colors.white),
-        ('FONTNAME',   (0, 0), (-1, 0), 'Helvetica-Bold'),
-        ('FONTSIZE',   (0, 0), (-1, 0), 9),
-        ('FONTSIZE',   (0, 1), (-1, -1), 9),
-        ('GRID',       (0, 0), (-1, -1), 0.4, colors.grey),
-        ('ALIGN',      (3, 1), (-1, -1), 'RIGHT'),
-        ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
-        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#dfe6f5')),
-        ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
+        *base_table_style(8),
+        # alignment: S/N centre, text left, money right
+        ('ALIGN',  (0, 0), (0, -1), 'CENTER'),
+        ('ALIGN',  (1, 0), (3, -1), 'LEFT'),
+        ('ALIGN',  (4, 0), (-1, -1), 'RIGHT'),
+        # padding
+        ('LEFTPADDING',  (0, 0), (-1, -1), 8),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+        ('TOPPADDING',    (0, 0), (-1, -1), 6),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+        # total row label spans the first four columns
+        ('SPAN',  (0, -1), (3, -1)),
+        ('ALIGN', (0, -1), (3, -1), 'LEFT'),
+        # emphasise closing balance
+        ('FONTNAME', (7, 1), (7, -2), 'Helvetica-Bold'),
     ]))
     story.append(sum_tbl)
-    story.append(Spacer(1, 15))
-    story.append(Paragraph(
-        f"Generated on {_date.today().strftime('%d %b %Y')}",
-        h_sub,
-    ))
 
     # ============================================================
-    # ONE PAGE PER STUDENT — standalone, printable alone
+    # ONE PAGE PER STUDENT
     # ============================================================
+    LEDGER_HEAD = ["Week", "BBF", "Deposit", "Available", "Shop", "Caps",
+                   "Haircut", "Others", "Total Exp", "Balance", "Status"]
+    LEDGER_W = [2.7*cm, 2.4*cm, 2.4*cm, 2.6*cm, 2.2*cm, 2.0*cm,
+                2.2*cm, 2.2*cm, 2.6*cm, 2.6*cm, 2.8*cm]
+
     for entry in students_data:
         story.append(PageBreak())
 
-        student_name  = entry.get('student_name', '—')
-        student_class = entry.get('student_class', '—')
-        admission_no  = entry.get('admission_no', '—')
-        recs          = entry.get('records') or []
+        recs = entry.get('records') or []
 
-        # ---- Page header (standalone, no "X of N") ----
-        story.append(Paragraph(school_name or "School", h_title))
-        story.append(Paragraph("Student Account Statement", h_sub))
-        story.append(Spacer(1, 10))
+        total_dep = sum(float(r.initial_total_deposit or 0) for r in recs)
+        total_exp = sum(float(r.total_expense or 0) for r in recs)
+        opening_val = float(recs[0].balance_brought_forward or 0) if recs else 0.0
+        closing_val = float(recs[-1].current_balance or 0) if recs else 0.0
 
-        # ---- Student meta ----
-        meta = [
-            [Paragraph("<b>Student:</b>", h_meta),  Paragraph(student_name, h_meta),
-             Paragraph("<b>Class:</b>",   h_meta),  Paragraph(student_class, h_meta)],
-            [Paragraph("<b>Adm. No:</b>", h_meta),  Paragraph(admission_no, h_meta),
-             Paragraph("<b>Session:</b>", h_meta),  Paragraph(session_name or '—', h_meta)],
-            [Paragraph("<b>Term:</b>",    h_meta),  Paragraph(term_name or '—', h_meta),
-             Paragraph("", h_meta),                 Paragraph("", h_meta)],
-        ]
-        meta_tbl = Table(meta, colWidths=[2.5 * cm, 6 * cm, 2.5 * cm, 6 * cm])
-        meta_tbl.setStyle(TableStyle([
-            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-        ]))
-        story.append(meta_tbl)
+        story.append(header("Student Account Statement"))
         story.append(Spacer(1, 12))
+        story.append(info_strip(
+            [("Student", entry.get('student_name')),
+             ("Class", entry.get('student_class')),
+             ("Adm. No", entry.get('admission_no')),
+             ("Session", session_name),
+             ("Term", term_name)],
+            [W * 0.34, W * 0.14, W * 0.16, W * 0.18, W * 0.18],
+        ))
+        story.append(Spacer(1, 10))
+        story.append(summary_cards(opening_val, total_dep, total_exp, closing_val))
+        story.append(Spacer(1, 14))
+        story.append(Paragraph("Weekly Ledger", s_head))
+        story.append(Spacer(1, 6))
 
-        # ---- Ledger table OR "no activity" note ----
         if recs:
-            header = ["Week", "BBF", "Deposit", "Cum. Dep.",
-                      "Shop", "Caps", "Haircut", "Others",
-                      "Total Exp", "Balance", "Status"]
-            data = [header]
-
-            total_dep = total_exp = 0.0
-            for rec in recs:
-                total_dep += float(rec.initial_total_deposit or 0)
-                total_exp += float(rec.total_expense or 0)
-                week = rec.week_start.strftime("%d %b %y") if rec.week_start else "—"
+            data = [LEDGER_HEAD]
+            status_rows = []                       # (row_index, exhausted?)
+            for i, rec in enumerate(recs, start=1):
+                week = rec.week_start.strftime("%d %b %Y") if rec.week_start else "—"
+                exhausted = (rec.status == 'exhausted')
+                status_rows.append((i, exhausted))
                 data.append([
                     week,
-                    f"{float(rec.balance_brought_forward or 0):,.1f}",
-                    f"{float(rec.initial_total_deposit or 0):,.1f}",
-                    f"{float(rec.total_deposit or 0):,.1f}",
-                    f"{float(rec.school_shop or 0):,.1f}",
-                    f"{float(rec.caps or 0):,.1f}",
-                    f"{float(rec.haircut or 0):,.1f}",
-                    f"{float(rec.others or 0):,.1f}",
-                    f"{float(rec.total_expense or 0):,.1f}",
-                    f"{float(rec.current_balance or 0):,.1f}",
-                    "Exhausted" if rec.status == 'exhausted' else "Available",
+                    money(rec.balance_brought_forward),
+                    money(rec.initial_total_deposit),
+                    money(rec.total_deposit),
+                    money(rec.school_shop),
+                    money(rec.caps),
+                    money(rec.haircut),
+                    money(rec.others),
+                    money(rec.total_expense),
+                    money(rec.current_balance),
+                    "Exhausted" if exhausted else "Available",
                 ])
 
-            closing = float(recs[-1].current_balance or 0)
-            data.append(["TOTAL", "", f"{total_dep:,.1f}", "", "", "", "", "",
-                         f"{total_exp:,.1f}", f"{closing:,.1f}", ""])
+            data.append(["TOTAL", "", money(total_dep), "", "", "", "", "",
+                         money(total_exp), money(closing_val), ""])
 
-            col_widths = [1.7 * cm, 1.5 * cm, 1.6 * cm, 1.7 * cm,
-                          1.4 * cm, 1.3 * cm, 1.5 * cm, 1.4 * cm,
-                          1.6 * cm, 1.7 * cm, 2.1 * cm]
-            tbl = Table(data, colWidths=col_widths, repeatRows=1)
+            tbl = Table(data, colWidths=LEDGER_W, repeatRows=1)
             tbl.setStyle(TableStyle([
-                ('BACKGROUND', (0, 0), (-1, 0), BRAND),
-                ('TEXTCOLOR',  (0, 0), (-1, 0), colors.white),
-                ('FONTNAME',   (0, 0), (-1, 0), 'Helvetica-Bold'),
-                ('FONTSIZE',   (0, 0), (-1, 0), 8),
-                ('FONTSIZE',   (0, 1), (-1, -1), 8),
-                ('GRID',       (0, 0), (-1, -1), 0.35, colors.grey),
-                ('ALIGN',      (1, 1), (-2, -1), 'RIGHT'),
-                ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
-                *[('BACKGROUND', (0, i), (-1, i), LIGHT)
-                  for i in range(2, len(data), 2)],
-                ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#dfe6f5')),
-                ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
+                *base_table_style(11),
+                # alignment: week left, money right, status centre
+                ('ALIGN',  (0, 0), (0, -1), 'LEFT'),
+                ('ALIGN',  (1, 0), (-2, -1), 'RIGHT'),
+                ('ALIGN',  (-1, 0), (-1, -1), 'CENTER'),
+                # padding
+                ('LEFTPADDING',  (0, 0), (-1, -1), 6),
+                ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+                ('TOPPADDING',    (0, 0), (-1, -1), 4.5),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 4.5),
+                # emphasise Total Exp & Balance columns
+                ('FONTNAME', (8, 1), (9, -2), 'Helvetica-Bold'),
+                # status colours (text is explicit, so it also reads in B/W)
+                *[('TEXTCOLOR', (-1, i), (-1, i), BAD if ex else GOOD)
+                  for i, ex in status_rows],
+                *[('FONTNAME', (-1, i), (-1, i), 'Helvetica-Bold')
+                  for i, _ in status_rows],
             ]))
             story.append(tbl)
         else:
-            # No records for this student this session/term
-            note_tbl = Table(
-                [[Paragraph(
-                    "No transactions were recorded for this student "
-                    "during this session and term.",
-                    h_note,
-                )]],
-                colWidths=[18 * cm],
+            note = Table(
+                [[Paragraph("No transactions were recorded for this student "
+                            "during this session and term.", s_note)]],
+                colWidths=[W],
             )
-            note_tbl.setStyle(TableStyle([
-                ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#f8f9fa')),
-                ('BOX',        (0, 0), (-1, -1), 0.4, colors.grey),
-                ('TOPPADDING',    (0, 0), (-1, -1), 24),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 24),
+            note.setStyle(TableStyle([
+                ('BOX', (0, 0), (-1, -1), 0.5, RULE),
+                ('TOPPADDING',    (0, 0), (-1, -1), 28),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 28),
             ]))
-            story.append(note_tbl)
+            story.append(note)
 
-        story.append(Spacer(1, 10))
-
-        # ---- Summary box at bottom of each page ----
-        if recs:
-            opening_val = float(recs[0].balance_brought_forward or 0)
-            closing_val = float(recs[-1].current_balance or 0)
-        else:
-            opening_val = closing_val = 0.0
-            total_dep = total_exp = 0.0
-
-        summary_data = [[
-            Paragraph(f"<b>Opening:</b> NGN {opening_val:,.1f}", h_meta),
-            Paragraph(f"<b>Total Deposits:</b> NGN {total_dep:,.1f}", h_meta),
-            Paragraph(f"<b>Total Expenses:</b> NGN {total_exp:,.1f}", h_meta),
-            Paragraph(f"<b>Closing Balance:</b> NGN {closing_val:,.1f}", h_meta),
-        ]]
-        summary_tbl = Table(summary_data,
-                            colWidths=[4.5 * cm, 4.5 * cm, 4.5 * cm, 4.5 * cm])
-        summary_tbl.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#f8f9fa')),
-            ('BOX',        (0, 0), (-1, -1), 0.4, colors.grey),
-            ('INNERGRID',  (0, 0), (-1, -1), 0.25, colors.lightgrey),
-            ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
-            ('TOPPADDING',    (0, 0), (-1, -1), 6),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
-            ('LEFTPADDING',   (0, 0), (-1, -1), 8),
-        ]))
-        story.append(summary_tbl)
-
-        # ---- Small standalone footer ----
-        story.append(Spacer(1, 8))
-        story.append(Paragraph(
-            f"{school_name or 'School'} · {class_name} · "
-            f"{session_name} · {term_name} · "
-            f"Printed on {_date.today().strftime('%d %b %Y')}",
-            h_foot,
-        ))
-
-    doc.build(story)
+    doc.build(story, onFirstPage=draw_page, onLaterPages=draw_page)
     buf.seek(0)
     return buf

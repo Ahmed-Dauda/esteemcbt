@@ -2243,6 +2243,7 @@ def finance_record_receipt_view(request, pk):
 
 
 
+
 @accountant_required
 def class_statements_pdf(request):
     """
