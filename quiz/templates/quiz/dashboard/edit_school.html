@@ -4,32 +4,19 @@
 {% block title %}Edit School — {{ school.school_name }}{% endblock %}
 
 {% block content %}
-
 <style>
-    * {
-        box-sizing: border-box;
-        margin: 0;
-        padding: 0;
-        font-family: 'Segoe UI', Arial, sans-serif;
-    }
-
-    body {
-        background-color: #f0f2f5;
-        display: flex;
-        justify-content: center;
-        padding: 40px 20px;
-    }
-
-    .card {
+    .edit-card {
         background-color: #fff;
         width: 100%;
         max-width: 1100px;
+        margin: 0 auto;
         padding: 30px 35px;
         border-radius: 16px;
         box-shadow: 0 8px 25px rgba(0, 0, 0, 0.08);
+        overflow-x: hidden;
     }
 
-    h1 {
+    .edit-card h1 {
         font-size: 1.9rem;
         margin-bottom: 25px;
         color: #1e2a3e;
@@ -37,53 +24,55 @@
         font-weight: 600;
     }
 
-    form {
+    .edit-card form {
         display: grid;
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 20px 30px;
     }
 
-    @media (max-width: 900px) {
-        form { grid-template-columns: repeat(2, 1fr); }
-    }
-
-    @media (max-width: 600px) {
-        form { grid-template-columns: 1fr; }
-    }
-
-    .field {
+    .edit-card .field {
         display: flex;
         flex-direction: column;
+        min-width: 0;
     }
 
-    label {
+    .edit-card label {
         font-weight: 600;
         margin-bottom: 6px;
         color: #2c3e50;
         font-size: 0.9rem;
     }
 
-    input, select, textarea {
+    .edit-card input:not([type="checkbox"]):not([type="radio"]),
+    .edit-card select,
+    .edit-card textarea {
+        width: 100%;
+        max-width: 100%;
         padding: 10px 12px;
         border: 1px solid #cbd5e1;
         border-radius: 8px;
         font-size: 0.95rem;
         transition: all 0.2s ease;
+        background: #fff;
     }
 
-    input:focus, select:focus, textarea:focus {
+    .edit-card textarea { resize: vertical; }
+
+    .edit-card input:focus,
+    .edit-card select:focus,
+    .edit-card textarea:focus {
         border-color: #3b82f6;
         outline: none;
         box-shadow: 0 0 0 3px rgba(59,130,246,0.1);
     }
 
-    .submit-container {
+    .edit-card .submit-container {
         grid-column: 1 / -1;
         text-align: center;
         margin-top: 25px;
     }
 
-    button.submit-btn {
+    .edit-card button.submit-btn {
         padding: 12px 32px;
         background-color: #3b82f6;
         color: white;
@@ -95,24 +84,21 @@
         transition: background 0.2s;
     }
 
-    button.submit-btn:hover {
-        background-color: #2563eb;
-    }
+    .edit-card button.submit-btn:hover { background-color: #2563eb; }
 
-    .error {
+    .edit-card .error {
         color: #dc2626;
         font-size: 0.8rem;
         margin-top: 4px;
     }
 
-    small {
+    .edit-card small {
         color: #6c757d;
         font-size: 0.75rem;
         margin-top: 4px;
     }
 
-    /* Report Card Section */
-    .report-box {
+    .edit-card .report-box {
         grid-column: 1 / -1;
         background: #fefce8;
         padding: 18px 20px;
@@ -121,7 +107,7 @@
         margin-top: 8px;
     }
 
-    .report-box h2 {
+    .edit-card .report-box h2 {
         font-size: 1.2rem;
         font-weight: 700;
         color: #854d0e;
@@ -131,13 +117,13 @@
         gap: 8px;
     }
 
-    .report-grid {
+    .edit-card .report-grid {
         display: grid;
-        grid-template-columns: repeat(2, 1fr);
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 20px 30px;
     }
 
-    .report-grid h3 {
+    .edit-card .report-grid h3 {
         font-size: 1rem;
         font-weight: 600;
         margin-bottom: 12px;
@@ -146,19 +132,41 @@
         padding-left: 10px;
     }
 
-    .report-grid .field {
-        margin-bottom: 12px;
-    }
+    .edit-card .report-grid .field { margin-bottom: 12px; }
 
-    hr {
+    .edit-card hr {
         margin: 12px 0;
         border: 0;
         height: 1px;
         background: #e2e8f0;
     }
+
+    /* Tablet */
+    @media (max-width: 900px) {
+        .edit-card form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    /* Mobile */
+    @media (max-width: 600px) {
+        .edit-card {
+            padding: 20px 16px;
+            border-radius: 12px;
+        }
+        .edit-card h1 { font-size: 1.4rem; margin-bottom: 18px; }
+        .edit-card form {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 16px;
+        }
+        .edit-card .report-box { padding: 14px; }
+        .edit-card .report-grid {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 16px;
+        }
+        .edit-card button.submit-btn { width: 100%; }
+    }
 </style>
 
-<div class="card">
+<div class="edit-card">
     <h1>✏️ Edit School: {{ school.school_name }}</h1>
 
     <form method="post" enctype="multipart/form-data">
