@@ -272,7 +272,7 @@ def rebuild_chain(student_id, session_id):
             current_balance=bal, status='exhausted' if bal <= 0 else 'remaining')
         running = bal
 
-        
+
 # ------------------------------------------------------------------
 # Resource
 # ------------------------------------------------------------------
@@ -344,7 +344,7 @@ class FinanceRecordResource(resources.ModelResource):
             FinanceRecord._skip_cascade = False
 
     def before_import_row(self, row, **kwargs):
-        # Normalize header keys IN PLACE
+        # 1. Normalize header keys IN PLACE
         for k in list(row.keys()):
             cleaned = str(k).strip().lower()
             if k != cleaned:
@@ -368,6 +368,7 @@ class FinanceRecordResource(resources.ModelResource):
 
         row_number = kwargs.get('row_number', '?')
 
+        # 2. Normalize sn if provided
         sn_val = row.get('sn')
         if sn_val in (None, '', 'None'):
             row.pop('sn', None)
@@ -377,6 +378,7 @@ class FinanceRecordResource(resources.ModelResource):
             except (ValueError, TypeError):
                 row.pop('sn', None)
 
+        # 3. Multi-tenant check
         request = kwargs.get('request')
         importer_school = getattr(request.user, 'school', None) if request else None
         file_school_name = (row.get('school') or '').strip()
@@ -390,6 +392,7 @@ class FinanceRecordResource(resources.ModelResource):
         if importer_school:
             row['school'] = importer_school.school_name
 
+        # 4. Clean text fields
         for f in ('session', 'term', 'username', 'names', 'student_class'):
             if row.get(f):
                 row[f] = str(row[f]).strip()
@@ -399,6 +402,69 @@ class FinanceRecordResource(resources.ModelResource):
         if not names and not username:
             raise ValueError(f"Row {row_number}: no 'names' and no 'username'.")
 
+        # =================================================================
+        # 5. NATURAL-KEY FALLBACK (This was missing!)
+        # =================================================================
+        if not row.get('sn') and importer_school:
+            week      = row.get('week_start')
+            sess_name = (row.get('session') or '').strip()
+            term_name = (row.get('term') or '').strip()
+
+            if username and week:
+                # Find the student (case-insensitive)
+                student = (
+                    User.objects.filter(school=importer_school, username__iexact=username).first()
+                    or User.objects.filter(username__iexact=username).first()
+                )
+                
+                # Normalize the date
+                try:
+                    week_dt = FlexibleDateWidget().clean(week)
+                except ValueError:
+                    week_dt = None
+
+                if student and week_dt:
+                    filter_kwargs = {
+                        'student': student,
+                        'week_start': week_dt,
+                    }
+                    
+                    # Add Session
+                    session_obj = None
+                    if sess_name:
+                        session_obj = (
+                            Session.objects.filter(school=importer_school, name__iexact=sess_name).first()
+                            or Session.objects.filter(name__iexact=sess_name).first()
+                        )
+                        if session_obj:
+                            filter_kwargs['session'] = session_obj
+                            
+                    # Add Term
+                    term_obj = None
+                    if term_name:
+                        term_obj = (
+                            Term.objects.filter(school=importer_school, name__iexact=term_name).first()
+                            or Term.objects.filter(name__iexact=term_name).first()
+                        )
+                        if term_obj:
+                            filter_kwargs['term'] = term_obj
+
+                    # Search for the existing record
+                    existing = FinanceRecord.objects.filter(**filter_kwargs).first()
+                    
+                    if existing:
+                        row['sn'] = existing.sn
+                        logger.info("Fallback MATCH sn=%s — updating", existing.sn)
+                    else:
+                        # 🚨 DEBUGGING: Tell us exactly why it didn't match
+                        raise ValueError(
+                            f"Could not find existing record to update. "
+                            f"Student: {student.username}, Date: {week_dt}, "
+                            f"Session: {session_obj.name if session_obj else 'Not Found in DB'}, "
+                            f"Term: {term_obj.name if term_obj else 'Not Found in DB'}. "
+                            f"Check if these exact values exist in your production database."
+                        )
+                    
     def before_save_instance(self, instance, using_transactions, dry_run):
         def _d(v):
             if v in (None, '', 'None'): return Decimal('0')

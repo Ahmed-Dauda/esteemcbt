@@ -262,7 +262,7 @@
                                 <td>{{ row.username }}</td>
                                 <td>{{ row.class }}</td>
                                 <td class="date-cell">{{ row.week_start }}</td>
-                                <td>{{ row.deposit }}</td>
+                                <td>{{ row.deposit|default:"0" }}</td>
                             </tr>
                             {% endfor %}
                         </tbody>
