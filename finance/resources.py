@@ -427,6 +427,7 @@ class FinanceRecordResource(resources.ModelResource):
                     filter_kwargs = {
                         'student': student,
                         'week_start': week_dt,
+                        'school': importer_school,
                     }
                     
                     # Add Session
@@ -451,19 +452,14 @@ class FinanceRecordResource(resources.ModelResource):
 
                     # Search for the existing record
                     existing = FinanceRecord.objects.filter(**filter_kwargs).first()
-                    
+                    # ggg
                     if existing:
                         row['sn'] = existing.sn
-                        logger.info("Fallback MATCH sn=%s — updating", existing.sn)
+                        logger.info("Fallback MATCH sn=%s: updating", existing.sn)
                     else:
-                        # 🚨 DEBUGGING: Tell us exactly why it didn't match
-                        raise ValueError(
-                            f"Could not find existing record to update. "
-                            f"Student: {student.username}, Date: {week_dt}, "
-                            f"Session: {session_obj.name if session_obj else 'Not Found in DB'}, "
-                            f"Term: {term_obj.name if term_obj else 'Not Found in DB'}. "
-                            f"Check if these exact values exist in your production database."
-                        )
+                        logger.info("Fallback: no existing record for %s %s %s %s, creating new",
+                                    student.username, week_dt, sess_name, term_name)
+                    
                     
     def before_save_instance(self, instance, using_transactions, dry_run):
         def _d(v):
