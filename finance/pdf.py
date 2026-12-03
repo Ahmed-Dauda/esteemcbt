@@ -561,8 +561,8 @@ def build_class_statements_pdf(
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import cm
     from reportlab.platypus import (
-        PageBreak, Paragraph, SimpleDocTemplate,
-        Spacer, Table, TableStyle,
+        BaseDocTemplate, Frame, KeepInFrame, PageBreak, PageTemplate,
+        Paragraph, Spacer, Table, TableStyle,
     )
 
     # ------------------------------------------------------------
@@ -605,7 +605,7 @@ def build_class_statements_pdf(
     s_value    = P('val', fontName='Helvetica-Bold', fontSize=10.5, leading=13,
                    textColor=INK)
     s_head     = P('hd', fontName='Helvetica-Bold', fontSize=11.5, leading=15,
-                   textColor=BRAND, leftIndent=-6)   # -6 offsets the frame padding so it lines up with the tables
+                   textColor=BRAND)
     s_cell     = P('cell', fontSize=9.5, leading=12, textColor=INK,
                    alignment=TA_LEFT)
     s_card_l   = P('c_l', fontName='Helvetica-Bold', fontSize=7.5, leading=10,
@@ -722,14 +722,22 @@ def build_class_statements_pdf(
     # ------------------------------------------------------------
     # Document
     # ------------------------------------------------------------
+    PAGE_W, PAGE_H = landscape(A4)
+    TOP_M, BOTTOM_M = 1.2 * cm, 1.8 * cm
+    FRAME_H = PAGE_H - TOP_M - BOTTOM_M
+
     buf = BytesIO()
-    doc = SimpleDocTemplate(
+    doc = BaseDocTemplate(
         buf, pagesize=landscape(A4),
         leftMargin=MARGIN, rightMargin=MARGIN,
-        topMargin=1.2 * cm, bottomMargin=1.8 * cm,
+        topMargin=TOP_M, bottomMargin=BOTTOM_M,
         title=f"Class Statement - {class_name}",
         author=school_name or "School",
     )
+    # zero-padding frame so every table/heading lines up exactly with the margins
+    frame = Frame(MARGIN, BOTTOM_M, W, FRAME_H, id='main',
+                  leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+    doc.addPageTemplates([PageTemplate(id='all', frames=[frame], onPage=draw_page)])
     story = []
 
     # ============================================================
@@ -806,6 +814,16 @@ def build_class_statements_pdf(
     LEDGER_W = [2.7*cm, 2.4*cm, 2.4*cm, 2.6*cm, 2.2*cm, 2.0*cm,
                 2.2*cm, 2.2*cm, 2.6*cm, 2.6*cm, 2.8*cm]
 
+    # Per-student page: the ledger gets whatever height the fixed blocks leave over
+    def fit_row_style(n_rows, table_h):
+        """Pick font size / padding so n_rows (incl. header + total) fit one page."""
+        row_h = table_h / max(n_rows, 1)
+        for fs in (9.5, 9.0, 8.5, 8.0, 7.5):
+            pad = (row_h - fs * 1.2) / 2.0
+            if pad >= 3.0 or fs == 7.5:
+                return fs, max(min(pad, 4.5), 1.2)
+        return 7.5, 1.2
+
     for entry in students_data:
         story.append(PageBreak())
 
@@ -816,9 +834,10 @@ def build_class_statements_pdf(
         opening_val = float(recs[0].balance_brought_forward or 0) if recs else 0.0
         closing_val = float(recs[-1].current_balance or 0) if recs else 0.0
 
-        story.append(header("Student Account Statement"))
-        story.append(Spacer(1, 12))
-        story.append(info_strip(
+        block = []                           # everything for this student's page
+        block.append(header("Student Account Statement"))
+        block.append(Spacer(1, 12))
+        block.append(info_strip(
             [("Student", entry.get('student_name')),
              ("Class", entry.get('student_class')),
              ("Adm. No", entry.get('admission_no')),
@@ -826,11 +845,11 @@ def build_class_statements_pdf(
              ("Term", term_name)],
             [W * 0.34, W * 0.14, W * 0.16, W * 0.18, W * 0.18],
         ))
-        story.append(Spacer(1, 10))
-        story.append(summary_cards(opening_val, total_dep, total_exp, closing_val))
-        story.append(Spacer(1, 14))
-        story.append(Paragraph("Weekly Ledger", s_head))
-        story.append(Spacer(1, 6))
+        block.append(Spacer(1, 10))
+        block.append(summary_cards(opening_val, total_dep, total_exp, closing_val))
+        block.append(Spacer(1, 14))
+        block.append(Paragraph("Weekly Ledger", s_head))
+        block.append(Spacer(1, 6))
 
         if recs:
             data = [LEDGER_HEAD]
@@ -856,6 +875,9 @@ def build_class_statements_pdf(
             data.append(["TOTAL", "", money(total_dep), "", "", "", "", "",
                          money(total_exp), money(closing_val), ""])
 
+            top_h = sum(el.wrap(W, FRAME_H)[1] for el in block)    # measured, not guessed
+            fs, pad = fit_row_style(len(data), FRAME_H - top_h - 6)
+
             tbl = Table(data, colWidths=LEDGER_W, repeatRows=1)
             tbl.setStyle(TableStyle([
                 *base_table_style(11),
@@ -863,11 +885,14 @@ def build_class_statements_pdf(
                 ('ALIGN',  (0, 0), (0, -1), 'LEFT'),
                 ('ALIGN',  (1, 0), (-2, -1), 'RIGHT'),
                 ('ALIGN',  (-1, 0), (-1, -1), 'CENTER'),
-                # padding
+                # size to fit one page (font + padding scale with number of weeks)
+                ('FONTSIZE', (0, 1), (-1, -1), fs),
+                ('FONTSIZE', (0, 0), (-1, 0), min(fs, 8.5)),
+                ('LEADING',  (0, 0), (-1, -1), fs * 1.2),
                 ('LEFTPADDING',  (0, 0), (-1, -1), 6),
                 ('RIGHTPADDING', (0, 0), (-1, -1), 6),
-                ('TOPPADDING',    (0, 0), (-1, -1), 4.5),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 4.5),
+                ('TOPPADDING',    (0, 0), (-1, -1), pad),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), pad),
                 # emphasise Total Exp & Balance columns
                 ('FONTNAME', (8, 1), (9, -2), 'Helvetica-Bold'),
                 # status colours (text is explicit, so it also reads in B/W)
@@ -876,7 +901,7 @@ def build_class_statements_pdf(
                 *[('FONTNAME', (-1, i), (-1, i), 'Helvetica-Bold')
                   for i, _ in status_rows],
             ]))
-            story.append(tbl)
+            block.append(tbl)
         else:
             note = Table(
                 [[Paragraph("No transactions were recorded for this student "
@@ -888,8 +913,12 @@ def build_class_statements_pdf(
                 ('TOPPADDING',    (0, 0), (-1, -1), 28),
                 ('BOTTOMPADDING', (0, 0), (-1, -1), 28),
             ]))
-            story.append(note)
+            block.append(note)
 
-    doc.build(story, onFirstPage=draw_page, onLaterPages=draw_page)
+        # Safety net: if a student still has too many rows, shrink the whole page
+        # to fit rather than spilling onto a second page.
+        story.append(KeepInFrame(W, FRAME_H, block, mode='shrink'))
+
+    doc.build(story)
     buf.seek(0)
     return buf
